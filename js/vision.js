@@ -1,7 +1,7 @@
 /**
  * Camera + MoveNet pose tracking.
  * - Any visible body keypoint counts as a target (face, torso, or legs).
- * - Auto-tries rotation + horizontal/vertical flips when the target is lost.
+ * - Auto-tries rotation + H/V flips once per camera session, then locks.
  * - Throttled low-res inference to reduce phone freezes.
  */
 
@@ -14,7 +14,6 @@ const KEYPOINT_MIN_SCORE = 0.12;
 const MIN_VISIBLE_POINTS = 1;
 const DETECT_INTERVAL_MS = 180;
 const INFER_MAX_SIDE = 192;
-const LOST_BEFORE_SCAN_MS = 700;
 
 const LOWER_BODY = new Set([
   "left_hip",
@@ -96,8 +95,9 @@ export class PersonVision {
 
     this._scanning = false;
     this._scanIndex = 0;
-    this._lostSince = 0;
     this._bestScan = null;
+    /** After first successful auto-orient lock this camera session, never rescan. */
+    this._orientationLocked = false;
 
     this.video.classList.add("cam-source");
   }
@@ -122,24 +122,46 @@ export class PersonVision {
     this.rotation = [0, 90, 180, 270].includes(next) ? next : 0;
     localStorage.setItem(ROTATION_KEY, String(this.rotation));
     this._scanning = false;
+    this._orientationLocked = true;
   }
 
   setMirror(on) {
     this.mirror = Boolean(on);
     localStorage.setItem(MIRROR_KEY, this.mirror ? "1" : "0");
     this._scanning = false;
+    this._orientationLocked = true;
   }
 
   setFlipV(on) {
     this.flipV = Boolean(on);
     localStorage.setItem(FLIP_V_KEY, this.flipV ? "1" : "0");
     this._scanning = false;
+    this._orientationLocked = true;
   }
 
   setAutoOrient(on) {
     this.autoOrient = Boolean(on);
     localStorage.setItem(AUTO_ORIENT_KEY, this.autoOrient ? "1" : "0");
-    if (!on) this._scanning = false;
+    if (!on) {
+      this._scanning = false;
+      this._orientationLocked = true;
+    }
+  }
+
+  /**
+   * Call when the user starts/restarts the camera: allow one auto-orient
+   * pass, then remember that orientation for the rest of the session.
+   */
+  resetOrientationSession() {
+    this._orientationLocked = false;
+    this._bestScan = null;
+    this._scanIndex = 0;
+    if (this.autoOrient) {
+      this._scanning = true;
+    } else {
+      this._scanning = false;
+      this._orientationLocked = true;
+    }
   }
 
   cycleRotation() {
@@ -187,7 +209,6 @@ export class PersonVision {
   startDetect() {
     if (!this.ready || this.running) return;
     this.running = true;
-    this._lostSince = performance.now();
     this._schedule();
   }
 
@@ -406,10 +427,9 @@ export class PersonVision {
       return;
     }
     this.busy = true;
-    const now = performance.now();
 
     try {
-      if (this.autoOrient && this._scanning) {
+      if (this.autoOrient && this._scanning && !this._orientationLocked) {
         const orient = ORIENTATIONS[this._scanIndex % ORIENTATIONS.length];
         this._applyOrientation(orient);
         this.onStatus?.({
@@ -425,14 +445,15 @@ export class PersonVision {
           if (!this._bestScan || rank > this._bestScan.rank) {
             this._bestScan = { orient: { ...orient }, person, rank };
           }
-          // Lock immediately on any body part.
+          // Lock immediately on any body part — keep for this camera session.
           this._scanning = false;
+          this._orientationLocked = true;
           this._applyOrientation(orient);
           this._persistOrientation();
           this.lastPerson = person;
           this.onStatus?.({
             kind: "lock",
-            text: `locked on ${person.parts}, ${person.pointCount} points, ${this.orientationLabel}`,
+            text: `locked orientation ${this.orientationLabel}, saw ${person.parts}. remembering until camera restart`,
           });
           this.onFrame?.(person);
         } else {
@@ -442,14 +463,16 @@ export class PersonVision {
               this._applyOrientation(this._bestScan.orient);
               this._persistOrientation();
               this._scanning = false;
+              this._orientationLocked = true;
               this.lastPerson = this._bestScan.person;
               this._draw(this._bestScan.person);
               this.onStatus?.({
                 kind: "lock",
-                text: `locked on ${this._bestScan.person.parts}, ${this.orientationLabel}`,
+                text: `locked orientation ${this.orientationLabel}. remembering until camera restart`,
               });
               this.onFrame?.(this._bestScan.person);
             } else {
+              // Full pass with nothing found — keep scanning this session only.
               this._scanIndex = 0;
               this._bestScan = null;
               this.onStatus?.({
@@ -466,27 +489,8 @@ export class PersonVision {
         const person = await this._estimate();
         this._draw(person);
         this.lastPerson = person;
-
-        if (person) {
-          this._lostSince = now;
-          this.onFrame?.(person);
-        } else {
-          if (!this._lostSince) this._lostSince = now;
-          this.onFrame?.(null);
-          if (
-            this.autoOrient &&
-            now - this._lostSince >= LOST_BEFORE_SCAN_MS &&
-            !this._scanning
-          ) {
-            this._scanning = true;
-            this._scanIndex = 0;
-            this._bestScan = null;
-            this.onStatus?.({
-              kind: "scan",
-              text: "lost target, auto scanning flips and rotation",
-            });
-          }
-        }
+        this.onFrame?.(person);
+        // Do not rescan after lock, even if the target is temporarily lost.
       }
     } catch (err) {
       this.onStatus?.({

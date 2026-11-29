@@ -141,22 +141,34 @@ function applyMountFromUi() {
 }
 
 vision.onStatus = (status) => {
-  announce(status.kind, status.text, status.text);
+  const priority = status.kind === "lock" ? "normal" : "low";
+  announce(status.kind, status.text, status.text, { priority });
   if (status.kind === "lock") syncMountControls();
 };
 
 async function startCamera() {
   try {
-    announce("camera", "starting", "starting camera", { force: true });
-    await vision.startCamera();
+    if (following) await stopFollow("camera restart");
+    vision.stopDetect();
+
+    announce("camera", "starting", "starting camera", {
+      force: true,
+      priority: "high",
+    });
+
+    if (!vision.stream) {
+      await vision.startCamera();
+    }
+
     setPill(els.camPill, true, "Camera on");
-    els.btnCam.textContent = "Camera ready";
-    els.btnCam.disabled = true;
+    els.btnCam.textContent = "Restart camera";
+    els.btnCam.disabled = false;
 
     if (!vision.model && !modelLoading) {
       modelLoading = true;
       announce("vision", "loading pose model", "loading body pose model", {
         force: true,
+        priority: "normal",
       });
       await vision.loadModel();
       modelLoading = false;
@@ -164,26 +176,33 @@ async function startCamera() {
         "vision",
         "ready — any body part is enough",
         "pose ready. any body part is enough",
-        { force: true }
+        { force: true, priority: "normal" }
       );
     }
 
+    // One orientation pass for this camera session; then remember it.
+    vision.resetOrientationSession();
+    syncMountControls();
     vision.onFrame = onVisionFrame;
     vision.startDetect();
     announce(
       "vision",
       vision.autoOrient
-        ? "auto orientation scanning when needed"
+        ? "scanning orientation once, then remembering it"
         : `fixed orientation ${vision.orientationLabel}`,
       vision.autoOrient
-        ? "auto orientation on. I will scan flips if needed"
+        ? "scanning orientation once, then I will remember it"
         : `using ${vision.orientationLabel}`,
-      { force: true }
+      { force: true, priority: "low" }
     );
   } catch (err) {
     modelLoading = false;
     setPill(els.camPill, false, "Camera off");
-    announce("camera", `error: ${err.message}`, "camera failed", { force: true });
+    els.btnCam.textContent = "Start camera";
+    announce("camera", `error: ${err.message}`, "camera failed", {
+      force: true,
+      priority: "high",
+    });
   }
   updateRunButtons();
 }
@@ -239,8 +258,8 @@ async function applyDecision(decision) {
     await ble.send(cmd, turn);
     lastPayload = raw;
     lastSendAt = now;
-    // Prefer speaking the actual motor command so direction bugs are obvious.
-    announce(decision.state, detail, cmdSpeak);
+    // Motor commands outrank orientation chatter.
+    announce(decision.state, detail, cmdSpeak, { priority: "high" });
   } catch (err) {
     announce("error", `send failed: ${err.message}`, "send failed", {
       force: true,
