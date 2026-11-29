@@ -23,6 +23,7 @@ const els = {
   log: document.getElementById("log"),
   ttsEnabled: document.getElementById("tts-enabled"),
   driveEnabled: document.getElementById("drive-enabled"),
+  invertDrive: document.getElementById("invert-drive"),
   maxTurn: document.getElementById("max-turn"),
   maxTurnOut: document.getElementById("max-turn-out"),
   deadzone: document.getElementById("deadzone"),
@@ -187,20 +188,59 @@ async function startCamera() {
   updateRunButtons();
 }
 
-async function applyDecision(decision) {
-  announce(decision.state, decision.detail, decision.speak);
+function mapDriveCommand(cmd) {
+  if (!els.invertDrive.checked) return cmd;
+  if (cmd === "F") return "B";
+  if (cmd === "B") return "F";
+  return cmd;
+}
 
-  if (!els.driveEnabled.checked || !ble.connected) return;
+/** Human + raw payload text for the exact BLE write. */
+function describeBleCommand(cmd, turn) {
+  const raw = cmd === "S" || cmd === "L" || cmd === "R" ? cmd : `${cmd}:${turn}`;
+  let meaning;
+  if (cmd === "S") meaning = "stop";
+  else if (cmd === "F" && turn === 0) meaning = "forward";
+  else if (cmd === "F" && turn < 0) meaning = `forward turn left ${-turn}`;
+  else if (cmd === "F" && turn > 0) meaning = `forward turn right ${turn}`;
+  else if (cmd === "B" && turn === 0) meaning = "backward";
+  else if (cmd === "B" && turn < 0) meaning = `backward turn left ${-turn}`;
+  else if (cmd === "B" && turn > 0) meaning = `backward turn right ${turn}`;
+  else if (cmd === "L") meaning = "spin left";
+  else if (cmd === "R") meaning = "spin right";
+  else meaning = raw;
+
+  let payloadSpeak = `payload ${cmd}`;
+  if (cmd === "F" || cmd === "B") {
+    const turnSpeak = turn < 0 ? `minus ${-turn}` : String(turn);
+    payloadSpeak = `payload ${cmd} colon ${turnSpeak}`;
+  }
+  return { raw, speak: `command ${meaning}. ${payloadSpeak}` };
+}
+
+async function applyDecision(decision) {
+  if (!els.driveEnabled.checked || !ble.connected) {
+    announce(decision.state, decision.detail, decision.speak);
+    return;
+  }
+
+  const cmd = mapDriveCommand(decision.cmd);
+  const turn = decision.turn;
+  const { raw, speak: cmdSpeak } = describeBleCommand(cmd, turn);
+  const detail = `${decision.detail} → BLE ${raw}`;
 
   const now = performance.now();
-  const payload =
-    decision.cmd === "S" ? "S" : `${decision.cmd}:${decision.turn}`;
-  if (payload === lastPayload && now - lastSendAt < SEND_INTERVAL_MS) return;
+  if (raw === lastPayload && now - lastSendAt < SEND_INTERVAL_MS) {
+    setHud(decision.state, detail);
+    return;
+  }
 
   try {
-    await ble.send(decision.cmd, decision.turn);
-    lastPayload = payload;
+    await ble.send(cmd, turn);
+    lastPayload = raw;
     lastSendAt = now;
+    // Prefer speaking the actual motor command so direction bugs are obvious.
+    announce(decision.state, detail, cmdSpeak);
   } catch (err) {
     announce("error", `send failed: ${err.message}`, "send failed", {
       force: true,
@@ -263,6 +303,18 @@ els.btnStop.addEventListener("click", () => void stopFollow("manual stop"));
 
 els.ttsEnabled.addEventListener("change", () => {
   tts.setEnabled(els.ttsEnabled.checked);
+});
+
+els.invertDrive.addEventListener("change", () => {
+  lastPayload = "";
+  announce(
+    "drive",
+    els.invertDrive.checked ? "forward/back inverted" : "forward/back normal",
+    els.invertDrive.checked
+      ? "invert forward back on"
+      : "invert forward back off",
+    { force: true }
+  );
 });
 
 els.camRotation.addEventListener("change", applyMountFromUi);
