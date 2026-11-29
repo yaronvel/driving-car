@@ -94,10 +94,34 @@ function announce(state, detail, speakText, opts = {}) {
   tts.speak(speakText || detail, opts);
 }
 
+const INVERT_DRIVE_KEY = "followme.invertDrive";
+
+function loadInvertDrive() {
+  const saved = localStorage.getItem(INVERT_DRIVE_KEY);
+  // Default ON: this chassis moves backward on firmware "F".
+  els.invertDrive.checked = saved === null ? true : saved === "1";
+}
+
+function saveInvertDrive() {
+  localStorage.setItem(INVERT_DRIVE_KEY, els.invertDrive.checked ? "1" : "0");
+}
+
+async function shutdownCamera(reason) {
+  if (following) await stopFollow(reason);
+  vision.stopDetect();
+  vision.stopCamera();
+  setPill(els.camPill, false, "Camera off");
+  els.btnCam.textContent = "Start camera";
+  els.btnCam.disabled = false;
+  updateRunButtons();
+}
+
 ble.onConnectionChange = (ok) => {
   setPill(els.blePill, ok, ok ? "BLE connected" : "BLE off");
   els.btnBle.textContent = ok ? "Disconnect" : "Connect car";
-  if (!ok && following) stopFollow("bluetooth disconnected");
+  if (!ok) {
+    void shutdownCamera("bluetooth disconnected");
+  }
   updateRunButtons();
 };
 
@@ -106,7 +130,13 @@ async function toggleBle() {
     if (ble.connected) {
       await ble.stop();
       await ble.disconnect();
-      announce("ble", "disconnected", "bluetooth disconnected", { force: true });
+      await shutdownCamera("bluetooth disconnected");
+      announce(
+        "ble",
+        "disconnected, camera stopped",
+        "bluetooth disconnected, camera stopped",
+        { force: true, priority: "high" }
+      );
       return;
     }
     announce("ble", "requesting device", "connecting to car", { force: true });
@@ -326,13 +356,14 @@ els.ttsEnabled.addEventListener("change", () => {
 
 els.invertDrive.addEventListener("change", () => {
   lastPayload = "";
+  saveInvertDrive();
   announce(
     "drive",
     els.invertDrive.checked ? "forward/back inverted" : "forward/back normal",
     els.invertDrive.checked
       ? "invert forward back on"
       : "invert forward back off",
-    { force: true }
+    { force: true, priority: "high" }
   );
 });
 
@@ -362,6 +393,7 @@ window.addEventListener("pagehide", () => {
 
 syncOutputs();
 syncMountControls();
+loadInvertDrive();
 tts.setEnabled(els.ttsEnabled.checked);
 announce(
   "idle",
