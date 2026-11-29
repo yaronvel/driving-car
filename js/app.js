@@ -24,6 +24,7 @@ const els = {
   ttsEnabled: document.getElementById("tts-enabled"),
   driveEnabled: document.getElementById("drive-enabled"),
   invertDrive: document.getElementById("invert-drive"),
+  invertSteer: document.getElementById("invert-steer"),
   maxTurn: document.getElementById("max-turn"),
   maxTurnOut: document.getElementById("max-turn-out"),
   deadzone: document.getElementById("deadzone"),
@@ -95,15 +96,20 @@ function announce(state, detail, speakText, opts = {}) {
 }
 
 const INVERT_DRIVE_KEY = "followme.invertDrive";
+const INVERT_STEER_KEY = "followme.invertSteer";
 
-function loadInvertDrive() {
-  const saved = localStorage.getItem(INVERT_DRIVE_KEY);
+function loadDriveFixes() {
+  const savedDrive = localStorage.getItem(INVERT_DRIVE_KEY);
   // Default ON: this chassis moves backward on firmware "F".
-  els.invertDrive.checked = saved === null ? true : saved === "1";
+  els.invertDrive.checked = savedDrive === null ? true : savedDrive === "1";
+  const savedSteer = localStorage.getItem(INVERT_STEER_KEY);
+  // Default ON: camera/steering left-right is reversed on this mount.
+  els.invertSteer.checked = savedSteer === null ? true : savedSteer === "1";
 }
 
-function saveInvertDrive() {
+function saveDriveFixes() {
   localStorage.setItem(INVERT_DRIVE_KEY, els.invertDrive.checked ? "1" : "0");
+  localStorage.setItem(INVERT_STEER_KEY, els.invertSteer.checked ? "1" : "0");
 }
 
 async function shutdownCamera(reason) {
@@ -250,12 +256,16 @@ function physicalForwardCmd() {
 function mapDriveCommand(cmd) {
   if (cmd === "S") return "S";
   if (cmd === "L" || cmd === "R") {
-    // Pure spins are allowed as left/right, not reverse.
-    return cmd;
+    if (!els.invertSteer.checked) return cmd;
+    return cmd === "L" ? "R" : "L";
   }
   // F, B, or anything else that means "go" → physical forward only.
   if (cmd === "F" || cmd === "B") return physicalForwardCmd();
   return "S";
+}
+
+function mapTurn(turn) {
+  return els.invertSteer.checked ? -turn : turn;
 }
 
 function intentLabel(cmd, turn) {
@@ -290,16 +300,19 @@ function describeBleCommand(intentCmd, sentCmd, turn) {
 }
 
 async function applyDecision(decision) {
-  if (!els.driveEnabled.checked || !ble.connected) {
-    announce(decision.state, decision.detail, decision.speak);
-    return;
-  }
-
-  const intentCmd = decision.cmd;
+  const intentCmd = decision.cmd === "B" ? "F" : decision.cmd;
   const cmd = mapDriveCommand(intentCmd);
-  const turn = decision.turn;
+  const turn = mapTurn(decision.turn);
   const { raw, speak: cmdSpeak } = describeBleCommand(intentCmd, cmd, turn);
   const detail = `${decision.detail} → BLE ${raw}`;
+  const isStop = cmd === "S" || intentCmd === "S";
+
+  if (!els.driveEnabled.checked || !ble.connected) {
+    setHud(decision.state, detail);
+    if (!isStop) announce(decision.state, detail, decision.speak, { priority: "high" });
+    else log(`${decision.state}: ${detail}`);
+    return;
+  }
 
   const now = performance.now();
   if (raw === lastPayload && now - lastSendAt < SEND_INTERVAL_MS) {
@@ -311,8 +324,13 @@ async function applyDecision(decision) {
     await ble.send(cmd, turn);
     lastPayload = raw;
     lastSendAt = now;
-    // Motor commands outrank orientation chatter.
-    announce(decision.state, detail, cmdSpeak, { priority: "high" });
+    setHud(decision.state, detail);
+    // Speak only motion: forward / left / right — never stop.
+    if (!isStop) {
+      announce(decision.state, detail, cmdSpeak, { priority: "high" });
+    } else {
+      log(`${decision.state}: ${detail}`);
+    }
   } catch (err) {
     announce("error", `send failed: ${err.message}`, "send failed", {
       force: true,
@@ -379,13 +397,22 @@ els.ttsEnabled.addEventListener("change", () => {
 
 els.invertDrive.addEventListener("change", () => {
   lastPayload = "";
-  saveInvertDrive();
+  saveDriveFixes();
   announce(
     "drive",
-    els.invertDrive.checked ? "forward/back inverted" : "forward/back normal",
-    els.invertDrive.checked
-      ? "invert forward back on"
-      : "invert forward back off",
+    els.invertDrive.checked ? "motor polarity inverted" : "motor polarity normal",
+    els.invertDrive.checked ? "motor invert on" : "motor invert off",
+    { force: true, priority: "high" }
+  );
+});
+
+els.invertSteer.addEventListener("change", () => {
+  lastPayload = "";
+  saveDriveFixes();
+  announce(
+    "drive",
+    els.invertSteer.checked ? "left/right inverted" : "left/right normal",
+    els.invertSteer.checked ? "steer invert on" : "steer invert off",
     { force: true, priority: "high" }
   );
 });
@@ -416,7 +443,7 @@ window.addEventListener("pagehide", () => {
 
 syncOutputs();
 syncMountControls();
-loadInvertDrive();
+loadDriveFixes();
 tts.setEnabled(els.ttsEnabled.checked);
 announce(
   "idle",
