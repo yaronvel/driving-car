@@ -42,6 +42,7 @@ let following = false;
 let lastPayload = "";
 let lastSendAt = 0;
 let modelLoading = false;
+let lastHudDetail = "";
 
 const SEND_INTERVAL_MS = 220;
 
@@ -81,10 +82,14 @@ function setHud(state, detail) {
   els.hudDetail.textContent = detail;
 }
 
-/** Speak + log every meaningful status line so you can hear it from afar. */
+/** Speak + log meaningful status changes so you can hear them from afar. */
 function announce(state, detail, speakText, opts = {}) {
-  setHud(state, detail);
-  log(`${state}: ${detail}`);
+  const changed = detail !== lastHudDetail;
+  if (changed || opts.force) {
+    setHud(state, detail);
+    lastHudDetail = detail;
+    if (changed || opts.force) log(`${state}: ${detail}`);
+  }
   tts.speak(speakText || detail, opts);
 }
 
