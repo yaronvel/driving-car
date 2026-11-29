@@ -37,11 +37,24 @@ body {
   margin-bottom: 0.75rem;
 }
 
+.title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+}
+
 .top h1 {
   margin: 0;
   font-size: 1.45rem;
   letter-spacing: 0.02em;
   font-weight: 650;
+}
+
+.version {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--muted);
+  letter-spacing: 0.02em;
 }
 
 .tag {

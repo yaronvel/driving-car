@@ -21,7 +21,7 @@ export class PersonVision {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
-        facingMode: { ideal: "environment" },
+        facingMode: { ideal: "user" },
         width: { ideal: 640 },
         height: { ideal: 480 },
       },
