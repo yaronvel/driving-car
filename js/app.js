@@ -128,21 +128,21 @@ async function startCamera() {
 
     if (!vision.model && !modelLoading) {
       modelLoading = true;
-      log("Loading person detector (first time can take a bit)…");
-      tts.speak("loading vision model", { force: true });
+      log("Loading body pose model (legs count — first load can take a bit)…");
+      tts.speak("loading body pose model", { force: true });
       await vision.loadModel();
       modelLoading = false;
-      log("Vision model ready");
-      tts.speak("vision ready", { force: true });
+      log("Pose model ready (hips/knees/ankles are enough)");
+      tts.speak("pose ready", { force: true });
     }
 
     // Preview runs even before follow, so you can fix mount orientation first.
     vision.onFrame = onVisionFrame;
     vision.startDetect();
     log(
-      `Mount correction ${vision.rotation}° — rotate until you appear upright in the preview`
+      `Mount ${vision.rotation}° — rotate until legs/body look upright; orange dots = lower body`
     );
-    tts.speak("rotate the mount setting until you look upright", { force: true });
+    tts.speak("rotate until your legs look upright", { force: true });
   } catch (err) {
     modelLoading = false;
     setPill(els.camPill, false, "Camera off");
@@ -175,8 +175,14 @@ async function applyDecision(decision) {
 
 function onVisionFrame(person) {
   if (!following) {
-    if (!person) setHud("preview", "no person — try another mount orientation");
-    else setHud("preview", `person ${Math.round(person.score * 100)}%, height ${Math.round(person.heightRatio * 100)}%`);
+    if (!person) {
+      setHud("preview", "no body/legs — try another mount orientation");
+    } else {
+      setHud(
+        "preview",
+        `${person.parts} · ${person.pointCount} pts · size ${Math.round(person.heightRatio * 100)}%`
+      );
+    }
     return;
   }
   const decision = decideFollow(person, settings());

@@ -5,12 +5,14 @@
  */
 
 export function decideFollow(person, settings) {
+  const parts = person?.parts || "body";
+
   if (!person) {
     return {
       cmd: "S",
       turn: 0,
       state: "searching",
-      detail: "no person in view",
+      detail: "no body keypoints in view",
       speak: "looking for you",
     };
   }
@@ -20,7 +22,7 @@ export function decideFollow(person, settings) {
       cmd: "S",
       turn: 0,
       state: "too-far",
-      detail: `person too small (${pct(person.heightRatio)})`,
+      detail: `${parts} too small (${pct(person.heightRatio)})`,
       speak: "you are too far",
     };
   }
@@ -30,7 +32,7 @@ export function decideFollow(person, settings) {
       cmd: "S",
       turn: 0,
       state: "too-close",
-      detail: `person too close (${pct(person.heightRatio)})`,
+      detail: `${parts} too close (${pct(person.heightRatio)})`,
       speak: "too close, stopping",
     };
   }
@@ -44,7 +46,7 @@ export function decideFollow(person, settings) {
       cmd: "F",
       turn: 0,
       state: "forward",
-      detail: `centered, height ${pct(person.heightRatio)}`,
+      detail: `${parts} centered, size ${pct(person.heightRatio)}`,
       speak: "following straight",
     };
   }
@@ -61,7 +63,7 @@ export function decideFollow(person, settings) {
     cmd: "F",
     turn,
     state: `arc-${side}`,
-    detail: `steer ${side} ${turn}, height ${pct(person.heightRatio)}`,
+    detail: `${parts}: steer ${side} ${turn}, size ${pct(person.heightRatio)}`,
     speak: `turning ${side}`,
   };
 }

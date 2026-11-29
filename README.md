@@ -8,7 +8,7 @@ Live page (after GitHub Pages is on): **https://yaronvel.github.io/driving-car/*
 
 1. Connect to the car (`Yaron-BLE`).
 2. Open the rear/environment camera.
-3. Detect the largest person in view (TensorFlow.js COCO-SSD).
+3. Track body pose (MoveNet) — hips/knees/ankles are enough, so a ground-level camera that only sees legs still works.
 4. Drive carefully:
    - centered → forward
    - off-center → forward with a mild arc turn
@@ -40,7 +40,7 @@ Motor writes match the firmware lease (~550 ms): the page refreshes commands a
 2. On the phone, open the GitHub Pages URL in Chrome.
 3. **Connect car** → pick `Yaron-BLE`.
 4. **Start camera** → allow camera; wait until “vision ready”.
-5. With the phone still mounted, use **Phone mount orientation** / **Rotate +90°** until *you* look upright in the preview and a green box locks on. Try **180°** if the phone is upside down.
+5. With the phone still mounted, use **Phone mount orientation** / **Rotate +90°** until your body/legs look upright in the preview (orange dots on hips/knees/ankles). Try **180°** if the phone is upside down.
 6. Optional: uncheck **Send motor commands**, walk in front of the camera, confirm box + TTS.
 7. If left/right steering feels inverted, enable **Mirror image**.
 8. Check **Send motor commands**, stand a few meters ahead, **Start follow**.

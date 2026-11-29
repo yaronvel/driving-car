@@ -7,15 +7,15 @@
   <title>Follow Me — Driving Car</title>
   <link rel="stylesheet" href="css/style.css" />
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
 </head>
 <body>
   <header class="top">
     <div class="title-row">
       <h1>Follow Me</h1>
-      <span class="version" id="app-version">v0.1.2</span>
+      <span class="version" id="app-version">v0.2.0</span>
     </div>
-    <p class="tag">Step 1 · person tracking · slow &amp; careful</p>
+    <p class="tag">Step 1 · body/legs pose tracking · slow &amp; careful</p>
   </header>
 
   <main>
@@ -71,14 +71,14 @@
           <output id="deadzone-out">18</output>
         </label>
         <label>
-          Too-close height (%)
-          <input type="range" id="too-close" min="40" max="90" value="62" />
-          <output id="too-close-out">62</output>
+          Too-close body size (%)
+          <input type="range" id="too-close" min="40" max="95" value="78" />
+          <output id="too-close-out">78</output>
         </label>
         <label>
-          Min person height (%)
-          <input type="range" id="min-height" min="8" max="40" value="14" />
-          <output id="min-height-out">14</output>
+          Min body size (%)
+          <input type="range" id="min-height" min="4" max="40" value="8" />
+          <output id="min-height-out">8</output>
         </label>
         <label class="check">
           <input type="checkbox" id="tts-enabled" checked />
