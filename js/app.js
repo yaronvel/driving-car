@@ -244,27 +244,40 @@ function mapDriveCommand(cmd) {
   return cmd;
 }
 
-/** Human + raw payload text for the exact BLE write. */
-function describeBleCommand(cmd, turn) {
-  const raw = cmd === "S" || cmd === "L" || cmd === "R" ? cmd : `${cmd}:${turn}`;
-  let meaning;
-  if (cmd === "S") meaning = "stop";
-  else if (cmd === "F" && turn === 0) meaning = "forward";
-  else if (cmd === "F" && turn < 0) meaning = `forward turn left ${-turn}`;
-  else if (cmd === "F" && turn > 0) meaning = `forward turn right ${turn}`;
-  else if (cmd === "B" && turn === 0) meaning = "backward";
-  else if (cmd === "B" && turn < 0) meaning = `backward turn left ${-turn}`;
-  else if (cmd === "B" && turn > 0) meaning = `backward turn right ${turn}`;
-  else if (cmd === "L") meaning = "spin left";
-  else if (cmd === "R") meaning = "spin right";
-  else meaning = raw;
+function intentLabel(cmd, turn) {
+  if (cmd === "S") return "stop";
+  if (cmd === "F" && turn === 0) return "forward";
+  if (cmd === "F" && turn < 0) return `forward turn left ${-turn}`;
+  if (cmd === "F" && turn > 0) return `forward turn right ${turn}`;
+  if (cmd === "B" && turn === 0) return "backward";
+  if (cmd === "B" && turn < 0) return `backward turn left ${-turn}`;
+  if (cmd === "B" && turn > 0) return `backward turn right ${turn}`;
+  if (cmd === "L") return "spin left";
+  if (cmd === "R") return "spin right";
+  return cmd;
+}
 
-  let payloadSpeak = `payload ${cmd}`;
-  if (cmd === "F" || cmd === "B") {
+/** Human intent + raw BLE payload (after optional invert). */
+function describeBleCommand(intentCmd, sentCmd, turn) {
+  const raw =
+    sentCmd === "S" || sentCmd === "L" || sentCmd === "R"
+      ? sentCmd
+      : `${sentCmd}:${turn}`;
+  const intent = intentLabel(intentCmd, turn);
+  const inverted =
+    els.invertDrive.checked && (intentCmd === "F" || intentCmd === "B")
+      ? " inverted"
+      : "";
+
+  let payloadSpeak = `payload ${sentCmd}`;
+  if (sentCmd === "F" || sentCmd === "B") {
     const turnSpeak = turn < 0 ? `minus ${-turn}` : String(turn);
-    payloadSpeak = `payload ${cmd} colon ${turnSpeak}`;
+    payloadSpeak = `payload ${sentCmd} colon ${turnSpeak}`;
   }
-  return { raw, speak: `command ${meaning}. ${payloadSpeak}` };
+  return {
+    raw,
+    speak: `command ${intent}${inverted}. ${payloadSpeak}`,
+  };
 }
 
 async function applyDecision(decision) {
@@ -273,9 +286,10 @@ async function applyDecision(decision) {
     return;
   }
 
-  const cmd = mapDriveCommand(decision.cmd);
+  const intentCmd = decision.cmd;
+  const cmd = mapDriveCommand(intentCmd);
   const turn = decision.turn;
-  const { raw, speak: cmdSpeak } = describeBleCommand(cmd, turn);
+  const { raw, speak: cmdSpeak } = describeBleCommand(intentCmd, cmd, turn);
   const detail = `${decision.detail} → BLE ${raw}`;
 
   const now = performance.now();
