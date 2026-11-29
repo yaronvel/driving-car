@@ -53,6 +53,8 @@ let lastDecisionState = "";
 let autoStartFollowArmed = false;
 let autoStartFollowBusy = false;
 let autoStartFollowTimer = 0;
+let missCount = 0;
+let inReacquireUntil = 0;
 
 const SEND_INTERVAL_MS = 220;
 const LOST_GRACE_MS = 700;
@@ -61,6 +63,8 @@ const SEARCH_PULSE_MS = 2200;
 const SPIN_NUDGE_MS = 90;
 const SPIN_COAST_MS = 2000;
 const AUTO_START_CHECK_MS = 250;
+const LOST_MISS_THRESHOLD = 4;
+const REACQUIRE_SETTLE_MS = 1400;
 
 function log(msg) {
   const line = `${new Date().toLocaleTimeString()}  ${msg}`;
@@ -140,6 +144,8 @@ function saveDriveFixes() {
 function clearBodyMemory() {
   seenBodyOnce = false;
   lastSeenAt = 0;
+  missCount = 0;
+  inReacquireUntil = 0;
   stopSearchPulse();
 }
 
@@ -237,13 +243,24 @@ function haltAlgorithm(reason) {
 
 function noteBodySighting(person) {
   if (!person) return;
+  if (missCount >= LOST_MISS_THRESHOLD) {
+    // After a true lost period, give the tracker time to settle.
+    inReacquireUntil = performance.now() + REACQUIRE_SETTLE_MS;
+  }
+  missCount = 0;
   seenBodyOnce = true;
   lastSeenAt = performance.now();
   stopSearchPulse();
 }
 
+function noteBodyMiss() {
+  missCount += 1;
+}
+
 function isBodyLost() {
   if (!seenBodyOnce) return false;
+  if (performance.now() < inReacquireUntil) return false;
+  if (missCount < LOST_MISS_THRESHOLD) return false;
   if (lastSeenAt && performance.now() - lastSeenAt < LOST_GRACE_MS) return false;
   return true;
 }
@@ -541,6 +558,8 @@ function onVisionFrame(person) {
   // Remember any sighting for this camera session (preview or follow).
   if (person) {
     noteBodySighting(person);
+  } else {
+    noteBodyMiss();
   }
 
   if (!following) {
