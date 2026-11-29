@@ -118,21 +118,20 @@ const INVERT_STEER_KEY = "followme.invertSteer";
 const DRIVE_POLARITY_MIGRATION_V2_KEY = "followme.drivePolarityMigratedV2";
 
 function loadDriveFixes() {
-  // Hard force for this car: treat firmware "B" as physical forward.
-  // Keep the checkbox visually on but do not use it for direction logic.
-  els.invertDrive.checked = true;
-  localStorage.setItem(INVERT_DRIVE_KEY, "1");
+  // New phone might need different polarity: keep this user-tunable.
+  // Default ON means firmware "B" is treated as physical forward.
+  const savedDrive = localStorage.getItem(INVERT_DRIVE_KEY);
+  els.invertDrive.checked = savedDrive === null ? true : savedDrive === "1";
   const savedSteer = localStorage.getItem(INVERT_STEER_KEY);
   // Default ON: camera/steering left-right is reversed on this mount.
   els.invertSteer.checked = savedSteer === null ? true : savedSteer === "1";
 
-  // Mark migration complete; drive polarity is now fixed in code.
+  // Migration marker kept for compatibility with earlier versions.
   localStorage.setItem(DRIVE_POLARITY_MIGRATION_V2_KEY, "1");
 }
 
 function saveDriveFixes() {
-  // Drive polarity is fixed; only persist steering option.
-  localStorage.setItem(INVERT_DRIVE_KEY, "1");
+  localStorage.setItem(INVERT_DRIVE_KEY, els.invertDrive.checked ? "1" : "0");
   localStorage.setItem(INVERT_STEER_KEY, els.invertSteer.checked ? "1" : "0");
 }
 
@@ -406,8 +405,8 @@ async function startCamera() {
 
 /** Wire-level command that makes the chassis move forward (never reverse). */
 function physicalForwardCmd() {
-  // Deterministic mapping for current hardware: always use B as forward.
-  return "B";
+  // Polarity toggle: ON => B is forward, OFF => F is forward.
+  return els.invertDrive.checked ? "B" : "F";
 }
 
 /**
