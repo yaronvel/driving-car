@@ -52,6 +52,7 @@ let searchPulseTimer = 0;
 let lastDecisionState = "";
 let autoStartFollowArmed = false;
 let autoStartFollowBusy = false;
+let autoStartFollowTimer = 0;
 
 const SEND_INTERVAL_MS = 220;
 const LOST_GRACE_MS = 700;
@@ -59,6 +60,7 @@ const LOST_GRACE_MS = 700;
 const SEARCH_PULSE_MS = 2200;
 const SPIN_NUDGE_MS = 90;
 const SPIN_COAST_MS = 2000;
+const AUTO_START_CHECK_MS = 250;
 
 function log(msg) {
   const line = `${new Date().toLocaleTimeString()}  ${msg}`;
@@ -146,6 +148,36 @@ function stopSearchPulse() {
   searchPulseTimer = 0;
 }
 
+function disarmAutoStartFollow() {
+  autoStartFollowArmed = false;
+  autoStartFollowBusy = false;
+  clearInterval(autoStartFollowTimer);
+  autoStartFollowTimer = 0;
+}
+
+function armAutoStartFollow() {
+  disarmAutoStartFollow();
+  autoStartFollowArmed = true;
+  autoStartFollowTimer = setInterval(() => {
+    if (!autoStartFollowArmed || autoStartFollowBusy || following) return;
+    if (!ble.connected || !vision.ready) return;
+    if (!seenBodyOnce) return;
+    autoStartFollowBusy = true;
+    autoStartFollowArmed = false;
+    announce(
+      "follow",
+      "body detected - auto start follow",
+      "body detected, starting follow",
+      { force: true, priority: "high" }
+    );
+    void startFollow().finally(() => {
+      autoStartFollowBusy = false;
+      clearInterval(autoStartFollowTimer);
+      autoStartFollowTimer = 0;
+    });
+  }, AUTO_START_CHECK_MS);
+}
+
 /**
  * Brief L/R pulse then stop — firmware spins are full-speed, so duty-cycle
  * them to crawl around much more slowly.
@@ -191,8 +223,7 @@ function startSearchPulse() {
 /** Hard-stop mobile algorithm when BT drops so the page does not wedge. */
 function haltAlgorithm(reason) {
   following = false;
-  autoStartFollowArmed = false;
-  autoStartFollowBusy = false;
+  disarmAutoStartFollow();
   stopSearchPulse();
   clearBodyMemory();
   vision.onFrame = null;
@@ -338,8 +369,7 @@ async function startCamera() {
     syncMountControls();
     vision.onFrame = onVisionFrame;
     vision.startDetect();
-    autoStartFollowArmed = true;
-    autoStartFollowBusy = false;
+    armAutoStartFollow();
     announce(
       "vision",
       vision.autoOrient
@@ -364,8 +394,9 @@ async function startCamera() {
 
 /** Wire-level command that makes the chassis move forward (never reverse). */
 function physicalForwardCmd() {
-  // Invert swaps which firmware letter drives toward the camera target.
-  return els.invertDrive.checked ? "B" : "F";
+  // Phone position changed: reverse previous forward/back mapping.
+  // invert-drive ON => use "F" as physical forward, OFF => use "B".
+  return els.invertDrive.checked ? "F" : "B";
 }
 
 /**
@@ -513,20 +544,6 @@ function onVisionFrame(person) {
   }
 
   if (!following) {
-    if (autoStartFollowArmed && person && ble.connected && !autoStartFollowBusy) {
-      autoStartFollowBusy = true;
-      autoStartFollowArmed = false;
-      announce(
-        "follow",
-        "body detected — auto start follow",
-        "body detected, starting follow",
-        { force: true, priority: "high" }
-      );
-      void startFollow().finally(() => {
-        autoStartFollowBusy = false;
-      });
-      return;
-    }
     vision.setActiveTracking(false); // look ~every 1s while idle
     if (!person) {
       if (seenBodyOnce && isBodyLost()) {
@@ -561,7 +578,7 @@ function onVisionFrame(person) {
 
 async function startFollow() {
   if (!ble.connected || !vision.ready) return;
-  autoStartFollowArmed = false;
+  disarmAutoStartFollow();
   following = true;
   if (vision.lastPerson) noteBodySighting(vision.lastPerson);
   lastPayload = "";
@@ -589,8 +606,7 @@ async function stopFollow(reason = "idle") {
     return;
   }
   following = false;
-  autoStartFollowArmed = false;
-  autoStartFollowBusy = false;
+  disarmAutoStartFollow();
   stopSearchPulse();
   vision.setActiveTracking(false);
   // Keep seenBodyOnce — memory lasts until camera/BT disconnect.
