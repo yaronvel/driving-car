@@ -1,6 +1,7 @@
 import { CarBle } from "./ble.js";
 import { DebugTts } from "./tts.js";
 import { CameraPreview } from "./camera.js";
+import { decideNavigation, estimateFreeSpace } from "./perception.js";
 
 const ble = new CarBle();
 const tts = new DebugTts();
@@ -22,16 +23,19 @@ const els = {
   log: document.getElementById("log"),
   ttsEnabled: document.getElementById("tts-enabled"),
   dryRun: document.getElementById("dry-run"),
+  invertDirections: document.getElementById("invert-directions"),
   loopMs: document.getElementById("loop-ms"),
   loopMsOut: document.getElementById("loop-ms-out"),
 };
 
 let navRunning = false;
 let lastCommand = "S";
+let lastDecisionSpeak = "";
+let lastDecisionAt = 0;
 
 function log(msg) {
   const line = `${new Date().toLocaleTimeString()}  ${msg}`;
-  els.log.textContent = `${line}\n${els.log.textContent}`.slice(0, 4000);
+  els.log.textContent = `${line}\n${els.log.textContent}`.slice(0, 5000);
 }
 
 function setHud(state, detail) {
@@ -52,42 +56,70 @@ function syncLoopSlider() {
   els.loopMsOut.textContent = els.loopMs.value;
 }
 
-function describePhase0Decision() {
-  // Placeholder for Phase 1 wall/body perception.
-  // We keep command at Stop in Phase 0 for safe integration validation.
-  return {
-    state: "phase0-loop",
-    detail: "camera heartbeat ok; perception placeholder active",
-    cmd: "S",
-    turn: 0,
-    speak: "phase zero heartbeat",
-  };
+function mapForwardCmd() {
+  // Logical forward stays forward; this only compensates motor polarity.
+  return els.invertDirections.checked ? "B" : "F";
+}
+
+function mapCommandForHardware(cmd, turn) {
+  if (cmd === "F") return { cmd: mapForwardCmd(), turn };
+  if (cmd === "L" || cmd === "R" || cmd === "S") return { cmd, turn };
+  return { cmd: "S", turn: 0 };
 }
 
 async function sendDrive(cmd, turn = 0) {
-  if (!ble.connected) return;
+  if (!ble.connected) return "";
+  const mapped = mapCommandForHardware(cmd, turn);
   if (els.dryRun.checked) {
-    log(`DRY-RUN BLE ${cmd}${cmd === "F" || cmd === "B" ? `:${turn}` : ""}`);
-    return;
+    const payloadDry =
+      mapped.cmd === "S" || mapped.cmd === "L" || mapped.cmd === "R"
+        ? mapped.cmd
+        : `${mapped.cmd}:${mapped.turn}`;
+    log(`DRY-RUN BLE ${payloadDry}`);
+    lastCommand = payloadDry;
+    return payloadDry;
   }
-  const payload = await ble.send(cmd, turn);
+  const payload = await ble.send(mapped.cmd, mapped.turn);
   lastCommand = payload;
+  return payload;
 }
 
-async function tickNavLoop() {
+function speakDecision(decision, payload) {
+  const sentence = `${decision.speak}. payload ${payload}`;
+  const now = performance.now();
+  const changed = sentence !== lastDecisionSpeak;
+  if (changed || now - lastDecisionAt > 1500) {
+    tts.speak(sentence, { gapMs: 500 });
+    lastDecisionSpeak = sentence;
+    lastDecisionAt = now;
+  }
+}
+
+function buildDecision(sample) {
+  const metrics = estimateFreeSpace(sample);
+  const decision = decideNavigation(metrics);
+  return { metrics, decision };
+}
+
+async function tickNavLoop(sample) {
   if (!navRunning) return;
-  const decision = describePhase0Decision();
-  setHud(decision.state, decision.detail);
-  await sendDrive(decision.cmd, decision.turn);
+  const { metrics, decision } = buildDecision(sample);
+  const payload = await sendDrive(decision.cmd, decision.turn);
+  setHud(
+    decision.state,
+    `${decision.detail} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)}`
+  );
+  camera.drawPhase1Overlay(metrics, decision);
+  if (payload) speakDecision(decision, payload);
 }
 
 async function startNavLoop() {
   if (!ble.connected || !camera.ready) return;
   navRunning = true;
   setPill(els.algoPill, true, "Algorithm on");
-  setHud("phase0-loop", "started; waiting for Phase 1 perception");
-  log("Navigation loop started (Phase 0 scaffold)");
-  tts.speak("phase zero started", { force: true });
+  setHud("phase1-loop", "camera navigation started");
+  log("Navigation loop started (Phase 1)");
+  tts.speak("phase one navigation started", { force: true });
   camera.startLoop();
   updateButtons();
 }
@@ -96,7 +128,7 @@ async function stopNavLoop(reason = "stopped") {
   navRunning = false;
   setPill(els.algoPill, false, "Algorithm off");
   setHud("idle", reason);
-  log(`Navigation loop stopped: ${reason}`);
+  log(`Navigation loop stopped: ${reason}. Last payload: ${lastCommand}`);
   camera.stopLoop();
   try {
     await ble.stop();
@@ -113,7 +145,7 @@ async function startCamera() {
     setPill(els.camPill, true, "Camera on");
     els.btnCam.textContent = "Restart camera";
     camera.setIntervalMs(Number(els.loopMs.value));
-    setHud("camera", "running; ready for nav loop");
+    setHud("camera", "running; ready for phase one navigation");
     log("Camera started");
     tts.speak("camera ready", { force: true });
   } catch (err) {
@@ -179,9 +211,9 @@ ble.onConnectionChange = (ok) => {
   updateButtons();
 };
 
-camera.onTick = () => {
+camera.onTick = ({ sample }) => {
   if (!navRunning) return;
-  void tickNavLoop();
+  void tickNavLoop(sample);
 };
 
 els.btnBle.addEventListener("click", () => void toggleBle());
@@ -201,4 +233,4 @@ window.addEventListener("pagehide", () => {
 syncLoopSlider();
 tts.setEnabled(els.ttsEnabled.checked);
 setHud("idle", "connect BLE and start camera");
-log("Phase 0 scaffold ready. Current app does BLE, camera loop, TTS, and safety stop.");
+log("Phase 1 ready. Camera decisions drive only forward/left/right/stop.");

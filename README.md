@@ -4,21 +4,24 @@ Phone-driven controller for an ESP32 **M5Stack Core** toy car. The phone mounts 
 
 Live page (after GitHub Pages is on): **https://yaronvel.github.io/driving-car/**
 
-Apartment navigation scaffold (Phase 0): **https://yaronvel.github.io/driving-car/apps/apartment-nav/**
+Apartment navigation app (Phase 1): **https://yaronvel.github.io/driving-car/apps/apartment-nav/**
 
-## Apartment Nav app (Phase 0)
+## Apartment Nav app (Phase 1)
 
 A separate app lives in `apps/apartment-nav/` so experiments for whole-apartment traversal do not disturb the follow-me app.
 
-Phase 0 includes:
+Phase 1 includes:
 
 - BLE connect/disconnect to the same firmware service/characteristic
 - camera preview loop with adjustable interval
 - TTS debug channel
 - emergency stop and auto stop on BLE disconnect
-- safe placeholder nav loop (`S` command heartbeat; no autonomy yet)
+- camera-based free-space + wall-cue heuristic navigation
+- command policy limited to `F`, `L`, `R`, `S` (no logical reverse)
+- direction invert checkbox for motor polarity (`B` can represent physical forward)
+- spoken explanation for each navigation decision + payload
 
-This is the base for Phase 1 perception (walls/free-space/body cues).
+This is the base for next-phase mapping and apartment-scale coverage.
 
 ## What this step does
 

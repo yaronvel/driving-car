@@ -1,0 +1,130 @@
+/**
+ * Phase 1 camera-only free-space and wall cue estimation.
+ * Lightweight heuristics tuned for phone browser runtime.
+ */
+
+function luma(r, g, b) {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function analyzeBand(imageData, width, height, xStart, xEnd, yStart, yEnd) {
+  const data = imageData.data;
+  let total = 0;
+  let obstacle = 0;
+  let edgey = 0;
+  let bright = 0;
+
+  for (let y = yStart + 1; y < yEnd; y += 1) {
+    for (let x = xStart; x < xEnd; x += 1) {
+      const i = (y * width + x) * 4;
+      const iPrev = ((y - 1) * width + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const yp = luma(r, g, b);
+      const yPrev = luma(data[iPrev], data[iPrev + 1], data[iPrev + 2]);
+      const dy = Math.abs(yp - yPrev);
+
+      total += 1;
+      if (yp > 110) bright += 1;
+      if (yp < 55 || dy > 42) obstacle += 1;
+      if (dy > 30) edgey += 1;
+    }
+  }
+
+  if (!total) {
+    return { clear: 0, obstacleRatio: 1, edgeRatio: 1, brightRatio: 0 };
+  }
+  const obstacleRatio = obstacle / total;
+  const edgeRatio = edgey / total;
+  const brightRatio = bright / total;
+  // "clear" means likely drivable / less clutter.
+  const clear = Math.max(0, Math.min(1, 1 - obstacleRatio * 0.75 - edgeRatio * 0.25));
+  return { clear, obstacleRatio, edgeRatio, brightRatio };
+}
+
+export function estimateFreeSpace(sample) {
+  const { imageData, width, height } = sample;
+  const yStart = Math.floor(height * 0.45);
+  const yEnd = Math.floor(height * 0.96);
+  const third = Math.floor(width / 3);
+
+  const left = analyzeBand(imageData, width, height, 0, third, yStart, yEnd);
+  const center = analyzeBand(
+    imageData,
+    width,
+    height,
+    third,
+    Math.floor(2 * third),
+    yStart,
+    yEnd
+  );
+  const right = analyzeBand(imageData, width, height, Math.floor(2 * third), width, yStart, yEnd);
+
+  return {
+    leftClear: left.clear,
+    centerClear: center.clear,
+    rightClear: right.clear,
+    leftObs: left.obstacleRatio,
+    centerObs: center.obstacleRatio,
+    rightObs: right.obstacleRatio,
+    yStartRatio: yStart / height,
+  };
+}
+
+/**
+ * Decision policy:
+ * - Commands only S/F/L/R (never B)
+ * - Forward by default when center is clear
+ * - Turn toward more open side when blocked/asymmetric
+ */
+export function decideNavigation(metrics) {
+  const diff = metrics.leftClear - metrics.rightClear;
+  const absDiff = Math.abs(diff);
+
+  if (metrics.centerClear < 0.33) {
+    if (metrics.leftClear > metrics.rightClear) {
+      return {
+        cmd: "L",
+        turn: 0,
+        state: "turn-left-blocked",
+        detail: "front blocked, left clearer",
+        speak: "front blocked, turning left",
+      };
+    }
+    return {
+      cmd: "R",
+      turn: 0,
+      state: "turn-right-blocked",
+      detail: "front blocked, right clearer",
+      speak: "front blocked, turning right",
+    };
+  }
+
+  if (absDiff > 0.16) {
+    if (diff > 0) {
+      return {
+        cmd: "L",
+        turn: 0,
+        state: "left-corridor",
+        detail: "more space left",
+        speak: "more space left, turning left",
+      };
+    }
+    return {
+      cmd: "R",
+      turn: 0,
+      state: "right-corridor",
+      detail: "more space right",
+      speak: "more space right, turning right",
+    };
+  }
+
+  return {
+    cmd: "F",
+    turn: 0,
+    state: "forward",
+    detail: "center is clear",
+    speak: "moving forward",
+  };
+}

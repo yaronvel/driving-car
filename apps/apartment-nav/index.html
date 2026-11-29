@@ -4,16 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f1419" />
-  <title>Apartment Nav - Phase 0</title>
+  <title>Apartment Nav - Phase 1</title>
   <link rel="stylesheet" href="./css/style.css" />
 </head>
 <body>
   <header class="top">
     <div class="title-row">
       <h1>Apartment Nav</h1>
-      <span class="version">phase0-v0.1.0</span>
+      <span class="version">phase1-v0.2.0</span>
     </div>
-    <p class="tag">Camera + BLE scaffold for apartment traversal</p>
+    <p class="tag">Camera free-space + wall cues + BLE navigation</p>
   </header>
 
   <main>
@@ -41,7 +41,7 @@
       </div>
 
       <details class="tuning" open>
-        <summary>Phase 0 switches</summary>
+        <summary>Phase 1 switches</summary>
         <label class="check">
           <input type="checkbox" id="tts-enabled" checked />
           Speak debug status
@@ -49,6 +49,10 @@
         <label class="check">
           <input type="checkbox" id="dry-run" checked />
           Dry run (do not send motor commands)
+        </label>
+        <label class="check">
+          <input type="checkbox" id="invert-directions" checked />
+          Invert motor polarity (use B as physical forward)
         </label>
         <label>
           Loop interval (ms)
