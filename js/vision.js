@@ -1,15 +1,20 @@
 /**
- * Camera + MoveNet pose tracking, with mount rotation support.
- *
- * Follows body keypoints (legs/hips count) — not faces. Useful when the car
- * is on the ground and the camera mostly sees legs.
+ * Camera + MoveNet pose tracking.
+ * - Any visible body keypoint counts as a target (face, torso, or legs).
+ * - Auto-tries rotation + horizontal/vertical flips when the target is lost.
+ * - Throttled low-res inference to reduce phone freezes.
  */
 
 const ROTATION_KEY = "followme.camRotation";
 const MIRROR_KEY = "followme.camMirror";
+const FLIP_V_KEY = "followme.camFlipV";
+const AUTO_ORIENT_KEY = "followme.autoOrient";
 
-const KEYPOINT_MIN_SCORE = 0.22;
-const MIN_VISIBLE_POINTS = 2;
+const KEYPOINT_MIN_SCORE = 0.12;
+const MIN_VISIBLE_POINTS = 1;
+const DETECT_INTERVAL_MS = 180;
+const INFER_MAX_SIDE = 192;
+const LOST_BEFORE_SCAN_MS = 700;
 
 const LOWER_BODY = new Set([
   "left_hip",
@@ -20,11 +25,12 @@ const LOWER_BODY = new Set([
   "right_ankle",
 ]);
 
-const TORSO = new Set([
-  "left_shoulder",
-  "right_shoulder",
-  "left_hip",
-  "right_hip",
+const FACE = new Set([
+  "nose",
+  "left_eye",
+  "right_eye",
+  "left_ear",
+  "right_ear",
 ]);
 
 const SKELETON = [
@@ -47,24 +53,51 @@ const CENTER_PAIRS = [
   ["left_knee", "right_knee"],
   ["left_ankle", "right_ankle"],
   ["left_shoulder", "right_shoulder"],
+  ["left_eye", "right_eye"],
 ];
+
+function buildOrientations() {
+  const out = [];
+  for (const rotation of [0, 90, 180, 270]) {
+    for (const mirror of [false, true]) {
+      for (const flipV of [false, true]) {
+        out.push({ rotation, mirror, flipV });
+      }
+    }
+  }
+  return out;
+}
+
+const ORIENTATIONS = buildOrientations();
 
 export class PersonVision {
   constructor(videoEl, canvasEl) {
     this.video = videoEl;
     this.canvas = canvasEl;
     this.ctx = canvasEl.getContext("2d");
-    this.frame = document.createElement("canvas");
-    this.frameCtx = this.frame.getContext("2d", { willReadFrequently: true });
+    this.view = document.createElement("canvas");
+    this.viewCtx = this.view.getContext("2d");
+    this.infer = document.createElement("canvas");
+    this.inferCtx = this.infer.getContext("2d", { willReadFrequently: true });
     this.detector = null;
     this.stream = null;
     this.running = false;
-    this._loopId = 0;
+    this.busy = false;
+    this._timer = 0;
     this.lastPerson = null;
     this.onFrame = null;
+    this.onStatus = null;
+
     this.rotation = Number(localStorage.getItem(ROTATION_KEY) ?? 0);
     this.mirror = localStorage.getItem(MIRROR_KEY) === "1";
+    this.flipV = localStorage.getItem(FLIP_V_KEY) === "1";
+    this.autoOrient = localStorage.getItem(AUTO_ORIENT_KEY) !== "0";
     if (![0, 90, 180, 270].includes(this.rotation)) this.rotation = 0;
+
+    this._scanning = false;
+    this._scanIndex = 0;
+    this._lostSince = 0;
+    this._bestScan = null;
 
     this.video.classList.add("cam-source");
   }
@@ -73,20 +106,40 @@ export class PersonVision {
     return Boolean(this.stream && this.detector);
   }
 
-  /** @deprecated use detector — kept so app.js checks stay simple */
   get model() {
     return this.detector;
+  }
+
+  get orientationLabel() {
+    const bits = [`${this.rotation}°`];
+    if (this.mirror) bits.push("flip horizontal");
+    if (this.flipV) bits.push("flip vertical");
+    return bits.join(", ");
   }
 
   setRotation(deg) {
     const next = ((Number(deg) % 360) + 360) % 360;
     this.rotation = [0, 90, 180, 270].includes(next) ? next : 0;
     localStorage.setItem(ROTATION_KEY, String(this.rotation));
+    this._scanning = false;
   }
 
   setMirror(on) {
     this.mirror = Boolean(on);
     localStorage.setItem(MIRROR_KEY, this.mirror ? "1" : "0");
+    this._scanning = false;
+  }
+
+  setFlipV(on) {
+    this.flipV = Boolean(on);
+    localStorage.setItem(FLIP_V_KEY, this.flipV ? "1" : "0");
+    this._scanning = false;
+  }
+
+  setAutoOrient(on) {
+    this.autoOrient = Boolean(on);
+    localStorage.setItem(AUTO_ORIENT_KEY, this.autoOrient ? "1" : "0");
+    if (!on) this._scanning = false;
   }
 
   cycleRotation() {
@@ -99,8 +152,9 @@ export class PersonVision {
       audio: false,
       video: {
         facingMode: { ideal: "user" },
-        width: { ideal: 640 },
-        height: { ideal: 480 },
+        width: { ideal: 320 },
+        height: { ideal: 240 },
+        frameRate: { ideal: 15, max: 20 },
       },
     });
     this.video.srcObject = this.stream;
@@ -110,12 +164,13 @@ export class PersonVision {
 
   async loadModel() {
     if (this.detector) return;
+    await tf.setBackend("webgl");
     await tf.ready();
     this.detector = await poseDetection.createDetector(
       poseDetection.SupportedModels.MoveNet,
       {
         modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING,
-        enableSmoothing: true,
+        enableSmoothing: false,
       }
     );
   }
@@ -132,65 +187,93 @@ export class PersonVision {
   startDetect() {
     if (!this.ready || this.running) return;
     this.running = true;
-    this._tick();
+    this._lostSince = performance.now();
+    this._schedule();
   }
 
   stopDetect() {
     this.running = false;
-    cancelAnimationFrame(this._loopId);
+    clearTimeout(this._timer);
+  }
+
+  _schedule() {
+    clearTimeout(this._timer);
+    if (!this.running) return;
+    this._timer = setTimeout(() => void this._tick(), DETECT_INTERVAL_MS);
   }
 
   _fitCanvases() {
-    const vw = this.video.videoWidth || 640;
-    const vh = this.video.videoHeight || 480;
+    const vw = this.video.videoWidth || 320;
+    const vh = this.video.videoHeight || 240;
     const swap = this.rotation === 90 || this.rotation === 270;
     const dw = swap ? vh : vw;
     const dh = swap ? vw : vh;
 
-    if (this.frame.width !== dw || this.frame.height !== dh) {
-      this.frame.width = dw;
-      this.frame.height = dh;
+    if (this.view.width !== dw || this.view.height !== dh) {
+      this.view.width = dw;
+      this.view.height = dh;
     }
     if (this.canvas.width !== dw || this.canvas.height !== dh) {
       this.canvas.width = dw;
       this.canvas.height = dh;
     }
+
+    const scale = Math.min(1, INFER_MAX_SIDE / Math.max(dw, dh));
+    const iw = Math.max(16, Math.round(dw * scale));
+    const ih = Math.max(16, Math.round(dh * scale));
+    if (this.infer.width !== iw || this.infer.height !== ih) {
+      this.infer.width = iw;
+      this.infer.height = ih;
+    }
   }
 
-  _drawUprightFrame() {
-    const vw = this.video.videoWidth;
-    const vh = this.video.videoHeight;
-    const ctx = this.frameCtx;
-    const dw = this.frame.width;
-    const dh = this.frame.height;
-
+  _drawTransformed(targetCtx, tw, th, srcW, srcH) {
+    const ctx = targetCtx;
     ctx.save();
-    ctx.clearRect(0, 0, dw, dh);
+    ctx.clearRect(0, 0, tw, th);
 
+    // Map sensor → upright view with optional H/V flips.
     switch (this.rotation) {
       case 90:
-        ctx.translate(dw, 0);
+        ctx.translate(tw, 0);
         ctx.rotate(Math.PI / 2);
         break;
       case 180:
-        ctx.translate(dw, dh);
+        ctx.translate(tw, th);
         ctx.rotate(Math.PI);
         break;
       case 270:
-        ctx.translate(0, dh);
+        ctx.translate(0, th);
         ctx.rotate(-Math.PI / 2);
         break;
       default:
         break;
     }
 
+    // After rotation, drawing space is srcW x srcH.
     if (this.mirror) {
-      ctx.translate(vw, 0);
+      ctx.translate(srcW, 0);
       ctx.scale(-1, 1);
     }
+    if (this.flipV) {
+      ctx.translate(0, srcH);
+      ctx.scale(1, -1);
+    }
 
-    ctx.drawImage(this.video, 0, 0, vw, vh);
+    ctx.drawImage(this.video, 0, 0, srcW, srcH);
     ctx.restore();
+  }
+
+  _applyOrientation(o) {
+    this.rotation = o.rotation;
+    this.mirror = o.mirror;
+    this.flipV = o.flipV;
+  }
+
+  _persistOrientation() {
+    localStorage.setItem(ROTATION_KEY, String(this.rotation));
+    localStorage.setItem(MIRROR_KEY, this.mirror ? "1" : "0");
+    localStorage.setItem(FLIP_V_KEY, this.flipV ? "1" : "0");
   }
 
   _visiblePoints(pose) {
@@ -202,15 +285,12 @@ export class PersonVision {
   _partsLabel(points) {
     const names = new Set(points.map((p) => p.name));
     const lower = [...LOWER_BODY].filter((n) => names.has(n)).length;
-    const torso = [...TORSO].filter((n) => names.has(n)).length;
-    const hasFace = ["nose", "left_eye", "right_eye", "left_ear", "right_ear"].some(
-      (n) => names.has(n)
-    );
-    if (lower >= 2 && torso < 2 && !hasFace) return "legs";
-    if (lower >= 2 && hasFace) return "full body";
-    if (lower >= 2) return "lower body";
-    if (torso >= 2) return "torso";
-    if (hasFace) return "upper body";
+    const face = [...FACE].filter((n) => names.has(n)).length;
+    const named = points[0]?.name?.replaceAll("_", " ") || "body";
+    if (points.length === 1) return named;
+    if (lower >= 1 && face >= 1) return "body";
+    if (lower >= 1) return "legs";
+    if (face >= 1) return "face";
     return "body";
   }
 
@@ -218,30 +298,36 @@ export class PersonVision {
     for (const [a, b] of CENTER_PAIRS) {
       const pa = byName.get(a);
       const pb = byName.get(b);
-      if (pa && pb) {
-        return { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
-      }
+      if (pa && pb) return { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
     }
-    let sx = 0;
-    let sy = 0;
+    // Strongest single keypoint (any body part).
+    let best = points[0];
     for (const p of points) {
-      sx += p.x;
-      sy += p.y;
+      if ((p.score ?? 0) > (best.score ?? 0)) best = p;
     }
-    return { x: sx / points.length, y: sy / points.length };
+    return { x: best.x, y: best.y };
   }
 
-  _personFromPose(pose) {
+  _personFromPose(pose, spaceW, spaceH) {
     const points = this._visiblePoints(pose);
     if (points.length < MIN_VISIBLE_POINTS) return null;
 
-    const byName = new Map(points.map((p) => [p.name, p]));
+    // Scale keypoints from infer space → view space if needed.
+    const sx = this.view.width / spaceW;
+    const sy = this.view.height / spaceH;
+    const scaled = points.map((p) => ({
+      ...p,
+      x: p.x * sx,
+      y: p.y * sy,
+    }));
+
+    const byName = new Map(scaled.map((p) => [p.name, p]));
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
     let scoreSum = 0;
-    for (const p of points) {
+    for (const p of scaled) {
       minX = Math.min(minX, p.x);
       minY = Math.min(minY, p.y);
       maxX = Math.max(maxX, p.x);
@@ -249,58 +335,178 @@ export class PersonVision {
       scoreSum += p.score ?? 0;
     }
 
-    const pad = 12;
+    // Generous pad so a single ankle/face still has a usable box.
+    const pad = scaled.length <= 2 ? 48 : 16;
     const x = Math.max(0, minX - pad);
     const y = Math.max(0, minY - pad);
-    const w = Math.min(this.frame.width, maxX + pad) - x;
-    const h = Math.min(this.frame.height, maxY + pad) - y;
-    const center = this._steerCenter(points, byName);
+    const w = Math.min(this.view.width, maxX + pad) - x;
+    const h = Math.min(this.view.height, maxY + pad) - y;
+    const center = this._steerCenter(scaled, byName);
 
     return {
       x,
       y,
       w,
       h,
-      cx: center.x / this.frame.width,
-      cy: center.y / this.frame.height,
-      heightRatio: h / this.frame.height,
-      score: scoreSum / points.length,
-      parts: this._partsLabel(points),
-      pointCount: points.length,
-      keypoints: points,
+      cx: center.x / this.view.width,
+      cy: center.y / this.view.height,
+      heightRatio: Math.max(h / this.view.height, w / this.view.width),
+      score: scoreSum / scaled.length,
+      parts: this._partsLabel(scaled),
+      pointCount: scaled.length,
+      keypoints: scaled,
+      orientation: this.orientationLabel,
     };
   }
 
-  async _tick() {
-    if (!this.running) return;
-    this._fitCanvases();
+  async _estimate() {
+    const vw = this.video.videoWidth;
+    const vh = this.video.videoHeight;
+    if (!vw || !vh) return null;
 
-    let person = null;
-    try {
-      this._drawUprightFrame();
-      const poses = await this.detector.estimatePoses(this.frame, {
+    this._fitCanvases();
+    this._drawTransformed(this.viewCtx, this.view.width, this.view.height, vw, vh);
+    this.inferCtx.drawImage(
+      this.view,
+      0,
+      0,
+      this.view.width,
+      this.view.height,
+      0,
+      0,
+      this.infer.width,
+      this.infer.height
+    );
+
+    let poses;
+    if (typeof tf !== "undefined" && tf.engine) {
+      tf.engine().startScope();
+      try {
+        poses = await this.detector.estimatePoses(this.infer, {
+          maxPoses: 1,
+          flipHorizontal: false,
+        });
+      } finally {
+        tf.engine().endScope();
+      }
+    } else {
+      poses = await this.detector.estimatePoses(this.infer, {
         maxPoses: 1,
         flipHorizontal: false,
       });
-      if (poses[0]) person = this._personFromPose(poses[0]);
-    } catch {
-      /* keep going on transient errors */
     }
 
-    this.lastPerson = person;
-    this._draw(person);
-    this.onFrame?.(person);
+    if (!poses?.[0]) return null;
+    return this._personFromPose(poses[0], this.infer.width, this.infer.height);
+  }
 
-    this._loopId = requestAnimationFrame(() => this._tick());
+  async _tick() {
+    if (!this.running || this.busy) {
+      this._schedule();
+      return;
+    }
+    this.busy = true;
+    const now = performance.now();
+
+    try {
+      if (this.autoOrient && this._scanning) {
+        const orient = ORIENTATIONS[this._scanIndex % ORIENTATIONS.length];
+        this._applyOrientation(orient);
+        this.onStatus?.({
+          kind: "scan",
+          text: `scanning orientation ${this._scanIndex + 1} of ${ORIENTATIONS.length}: ${this.orientationLabel}`,
+        });
+
+        const person = await this._estimate();
+        this._draw(person);
+
+        if (person) {
+          const rank = person.pointCount * 10 + person.score;
+          if (!this._bestScan || rank > this._bestScan.rank) {
+            this._bestScan = { orient: { ...orient }, person, rank };
+          }
+          // Lock immediately on any body part.
+          this._scanning = false;
+          this._applyOrientation(orient);
+          this._persistOrientation();
+          this.lastPerson = person;
+          this.onStatus?.({
+            kind: "lock",
+            text: `locked on ${person.parts}, ${person.pointCount} points, ${this.orientationLabel}`,
+          });
+          this.onFrame?.(person);
+        } else {
+          this._scanIndex += 1;
+          if (this._scanIndex >= ORIENTATIONS.length) {
+            if (this._bestScan) {
+              this._applyOrientation(this._bestScan.orient);
+              this._persistOrientation();
+              this._scanning = false;
+              this.lastPerson = this._bestScan.person;
+              this._draw(this._bestScan.person);
+              this.onStatus?.({
+                kind: "lock",
+                text: `locked on ${this._bestScan.person.parts}, ${this.orientationLabel}`,
+              });
+              this.onFrame?.(this._bestScan.person);
+            } else {
+              this._scanIndex = 0;
+              this._bestScan = null;
+              this.onStatus?.({
+                kind: "search",
+                text: "no body parts yet, still scanning orientations",
+              });
+              this.onFrame?.(null);
+            }
+          } else {
+            this.onFrame?.(null);
+          }
+        }
+      } else {
+        const person = await this._estimate();
+        this._draw(person);
+        this.lastPerson = person;
+
+        if (person) {
+          this._lostSince = now;
+          this.onFrame?.(person);
+        } else {
+          if (!this._lostSince) this._lostSince = now;
+          this.onFrame?.(null);
+          if (
+            this.autoOrient &&
+            now - this._lostSince >= LOST_BEFORE_SCAN_MS &&
+            !this._scanning
+          ) {
+            this._scanning = true;
+            this._scanIndex = 0;
+            this._bestScan = null;
+            this.onStatus?.({
+              kind: "scan",
+              text: "lost target, auto scanning flips and rotation",
+            });
+          }
+        }
+      }
+    } catch (err) {
+      this.onStatus?.({
+        kind: "error",
+        text: `vision error ${err?.message || "unknown"}`,
+      });
+    } finally {
+      this.busy = false;
+      this._schedule();
+    }
   }
 
   _draw(person) {
-    const { ctx, canvas, frame } = this;
+    const { ctx, canvas, view } = this;
     const w = canvas.width;
     const h = canvas.height;
+    if (!w || !h) return;
 
     ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(frame, 0, 0);
+    ctx.drawImage(view, 0, 0);
 
     ctx.strokeStyle = "rgba(255,255,255,0.35)";
     ctx.lineWidth = 2;
@@ -327,7 +533,9 @@ export class PersonVision {
     for (const p of person.keypoints) {
       ctx.fillStyle = LOWER_BODY.has(p.name)
         ? "#e0a34a"
-        : "rgba(61,186,138,0.95)";
+        : FACE.has(p.name)
+          ? "#4a9fd8"
+          : "rgba(61,186,138,0.95)";
       ctx.beginPath();
       ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
       ctx.fill();

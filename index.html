@@ -13,9 +13,9 @@
   <header class="top">
     <div class="title-row">
       <h1>Follow Me</h1>
-      <span class="version" id="app-version">v0.2.0</span>
+      <span class="version" id="app-version">v0.3.0</span>
     </div>
-    <p class="tag">Step 1 · body/legs pose tracking · slow &amp; careful</p>
+    <p class="tag">Step 1 · any body part · auto flips · spoken debug</p>
   </header>
 
   <main>
@@ -44,8 +44,12 @@
 
       <details class="tuning" open>
         <summary>Careful mode settings</summary>
+        <label class="check">
+          <input type="checkbox" id="auto-orient" checked />
+          Auto orientation (scan rotation + horizontal/vertical flips)
+        </label>
         <label class="mount">
-          Phone mount orientation
+          Manual orientation (used when auto is off)
           <select id="cam-rotation">
             <option value="0">0° — upright</option>
             <option value="90">90° — rotated right</option>
@@ -58,7 +62,11 @@
         </div>
         <label class="check">
           <input type="checkbox" id="cam-mirror" />
-          Mirror image (fix left/right if steering feels inverted)
+          Flip horizontal
+        </label>
+        <label class="check">
+          <input type="checkbox" id="cam-flipv" />
+          Flip vertical
         </label>
         <label>
           Max turn (−100…100)
@@ -76,9 +84,9 @@
           <output id="too-close-out">78</output>
         </label>
         <label>
-          Min body size (%)
-          <input type="range" id="min-height" min="4" max="40" value="8" />
-          <output id="min-height-out">8</output>
+          Min body size (% — keep low; any part can drive)
+          <input type="range" id="min-height" min="0" max="40" value="3" />
+          <output id="min-height-out">3</output>
         </label>
         <label class="check">
           <input type="checkbox" id="tts-enabled" checked />

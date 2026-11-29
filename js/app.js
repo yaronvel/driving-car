@@ -33,6 +33,8 @@ const els = {
   minHeightOut: document.getElementById("min-height-out"),
   camRotation: document.getElementById("cam-rotation"),
   camMirror: document.getElementById("cam-mirror"),
+  camFlipV: document.getElementById("cam-flipv"),
+  autoOrient: document.getElementById("auto-orient"),
   btnRotate: document.getElementById("btn-rotate"),
 };
 
@@ -41,11 +43,11 @@ let lastPayload = "";
 let lastSendAt = 0;
 let modelLoading = false;
 
-const SEND_INTERVAL_MS = 200; // firmware lease is 550ms
+const SEND_INTERVAL_MS = 220;
 
 function log(msg) {
   const line = `${new Date().toLocaleTimeString()}  ${msg}`;
-  els.log.textContent = `${line}\n${els.log.textContent}`.slice(0, 4000);
+  els.log.textContent = `${line}\n${els.log.textContent}`.slice(0, 3500);
 }
 
 function setPill(el, ok, text) {
@@ -79,6 +81,13 @@ function setHud(state, detail) {
   els.hudDetail.textContent = detail;
 }
 
+/** Speak + log every meaningful status line so you can hear it from afar. */
+function announce(state, detail, speakText, opts = {}) {
+  setHud(state, detail);
+  log(`${state}: ${detail}`);
+  tts.speak(speakText || detail, opts);
+}
+
 ble.onConnectionChange = (ok) => {
   setPill(els.blePill, ok, ok ? "BLE connected" : "BLE off");
   els.btnBle.textContent = ok ? "Disconnect" : "Connect car";
@@ -91,17 +100,16 @@ async function toggleBle() {
     if (ble.connected) {
       await ble.stop();
       await ble.disconnect();
-      log("BLE disconnected");
+      announce("ble", "disconnected", "bluetooth disconnected", { force: true });
       return;
     }
-    log("Requesting Bluetooth device…");
-    tts.speak("connecting to car", { force: true });
+    announce("ble", "requesting device", "connecting to car", { force: true });
     await ble.connect();
-    log(`Connected to ${ble.device?.name || "car"}`);
-    tts.speak("car connected", { force: true });
+    announce("ble", `connected to ${ble.device?.name || "car"}`, "car connected", {
+      force: true,
+    });
   } catch (err) {
-    log(`BLE error: ${err.message}`);
-    tts.speak("bluetooth failed", { force: true });
+    announce("ble", `error: ${err.message}`, "bluetooth failed", { force: true });
   }
   updateRunButtons();
 }
@@ -109,52 +117,73 @@ async function toggleBle() {
 function syncMountControls() {
   els.camRotation.value = String(vision.rotation);
   els.camMirror.checked = vision.mirror;
+  els.camFlipV.checked = vision.flipV;
+  els.autoOrient.checked = vision.autoOrient;
 }
 
 function applyMountFromUi() {
+  vision.setAutoOrient(els.autoOrient.checked);
   vision.setRotation(Number(els.camRotation.value));
   vision.setMirror(els.camMirror.checked);
-  log(`Mount correction: ${vision.rotation}°${vision.mirror ? ", mirrored" : ""}`);
+  vision.setFlipV(els.camFlipV.checked);
+  announce(
+    "mount",
+    vision.orientationLabel + (vision.autoOrient ? " (auto on)" : " (auto off)"),
+    `orientation ${vision.orientationLabel}`,
+    { force: true }
+  );
 }
+
+vision.onStatus = (status) => {
+  announce(status.kind, status.text, status.text);
+  if (status.kind === "lock") syncMountControls();
+};
 
 async function startCamera() {
   try {
-    log("Starting camera…");
+    announce("camera", "starting", "starting camera", { force: true });
     await vision.startCamera();
     setPill(els.camPill, true, "Camera on");
     els.btnCam.textContent = "Camera ready";
     els.btnCam.disabled = true;
-    log("Camera started");
 
     if (!vision.model && !modelLoading) {
       modelLoading = true;
-      log("Loading body pose model (legs count — first load can take a bit)…");
-      tts.speak("loading body pose model", { force: true });
+      announce("vision", "loading pose model", "loading body pose model", {
+        force: true,
+      });
       await vision.loadModel();
       modelLoading = false;
-      log("Pose model ready (hips/knees/ankles are enough)");
-      tts.speak("pose ready", { force: true });
+      announce(
+        "vision",
+        "ready — any body part is enough",
+        "pose ready. any body part is enough",
+        { force: true }
+      );
     }
 
-    // Preview runs even before follow, so you can fix mount orientation first.
     vision.onFrame = onVisionFrame;
     vision.startDetect();
-    log(
-      `Mount ${vision.rotation}° — rotate until legs/body look upright; orange dots = lower body`
+    announce(
+      "vision",
+      vision.autoOrient
+        ? "auto orientation scanning when needed"
+        : `fixed orientation ${vision.orientationLabel}`,
+      vision.autoOrient
+        ? "auto orientation on. I will scan flips if needed"
+        : `using ${vision.orientationLabel}`,
+      { force: true }
     );
-    tts.speak("rotate until your legs look upright", { force: true });
   } catch (err) {
     modelLoading = false;
     setPill(els.camPill, false, "Camera off");
-    log(`Camera error: ${err.message}`);
-    tts.speak("camera failed", { force: true });
+    announce("camera", `error: ${err.message}`, "camera failed", { force: true });
   }
   updateRunButtons();
 }
 
 async function applyDecision(decision) {
-  setHud(decision.state, decision.detail);
-  tts.speak(decision.speak);
+  announce(decision.state, decision.detail, decision.speak);
 
   if (!els.driveEnabled.checked || !ble.connected) return;
 
@@ -168,7 +197,9 @@ async function applyDecision(decision) {
     lastPayload = payload;
     lastSendAt = now;
   } catch (err) {
-    log(`Send failed: ${err.message}`);
+    announce("error", `send failed: ${err.message}`, "send failed", {
+      force: true,
+    });
     stopFollow("send failed");
   }
 }
@@ -176,12 +207,15 @@ async function applyDecision(decision) {
 function onVisionFrame(person) {
   if (!following) {
     if (!person) {
-      setHud("preview", "no body/legs — try another mount orientation");
-    } else {
-      setHud(
+      announce(
         "preview",
-        `${person.parts} · ${person.pointCount} pts · size ${Math.round(person.heightRatio * 100)}%`
+        "no body part yet",
+        "no body part yet",
+        { gapMs: 3500 }
       );
+    } else {
+      const detail = `${person.parts}, ${person.pointCount} points, size ${Math.round(person.heightRatio * 100)}%, ${person.orientation}`;
+      announce("preview", detail, `I see ${person.parts}`, { gapMs: 2500 });
     }
     return;
   }
@@ -195,8 +229,7 @@ async function startFollow() {
   lastPayload = "";
   setPill(els.runPill, true, "Following");
   updateRunButtons();
-  log("Follow started (careful mode)");
-  tts.speak("starting follow mode", { force: true });
+  announce("follow", "started", "starting follow mode", { force: true });
   vision.onFrame = onVisionFrame;
   vision.startDetect();
 }
@@ -207,13 +240,10 @@ async function stopFollow(reason = "stopped") {
     return;
   }
   following = false;
-  // Keep camera preview/detection running for mount tuning.
   vision.onFrame = onVisionFrame;
   setPill(els.runPill, false, "Stopped");
-  setHud("idle", reason);
   updateRunButtons();
-  log(`Follow stopped: ${reason}`);
-  tts.speak("stopped", { force: true });
+  announce("follow", reason, "stopped", { force: true });
   try {
     await ble.stop();
   } catch {
@@ -232,11 +262,14 @@ els.ttsEnabled.addEventListener("change", () => {
 
 els.camRotation.addEventListener("change", applyMountFromUi);
 els.camMirror.addEventListener("change", applyMountFromUi);
+els.camFlipV.addEventListener("change", applyMountFromUi);
+els.autoOrient.addEventListener("change", applyMountFromUi);
 els.btnRotate.addEventListener("click", () => {
+  els.autoOrient.checked = false;
+  vision.setAutoOrient(false);
   const deg = vision.cycleRotation();
   els.camRotation.value = String(deg);
-  log(`Mount correction: ${deg}°`);
-  tts.speak(`${deg} degrees`, { force: true });
+  announce("mount", `${deg} degrees`, `${deg} degrees`, { force: true });
 });
 
 for (const input of [els.maxTurn, els.deadzone, els.tooClose, els.minHeight]) {
@@ -254,8 +287,12 @@ window.addEventListener("pagehide", () => {
 syncOutputs();
 syncMountControls();
 tts.setEnabled(els.ttsEnabled.checked);
-log("Ready. Use Chrome on Android. Connect car → start camera → fix mount orientation → start follow.");
-setHud("idle", "connect BLE, then start");
+announce(
+  "idle",
+  "connect car, start camera, then start follow",
+  "ready",
+  { force: true }
+);
 
 if (!navigator.bluetooth) {
   log("Warning: Web Bluetooth missing (need Chrome/Edge on Android + HTTPS).");
