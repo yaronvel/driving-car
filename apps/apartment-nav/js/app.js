@@ -121,15 +121,20 @@ function buildDecision(sample) {
   return { metrics, decision };
 }
 
+function renderPerception(sample, drive = false) {
+  const { metrics, decision } = buildDecision(sample);
+  camera.drawPhase1Overlay(metrics, decision);
+  setHud(
+    drive ? decision.state : "preview",
+    `${decision.detail} | L ${(metrics.leftClear * 100).toFixed(0)}% C ${(metrics.centerClear * 100).toFixed(0)}% R ${(metrics.rightClear * 100).toFixed(0)}%`
+  );
+  return { metrics, decision };
+}
+
 async function tickNavLoop(sample) {
   if (!navRunning) return;
-  const { metrics, decision } = buildDecision(sample);
+  const { decision } = renderPerception(sample, true);
   const payload = await sendDrive(decision.cmd, decision.turn);
-  setHud(
-    decision.state,
-    `${decision.detail} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)}`
-  );
-  camera.drawPhase1Overlay(metrics, decision);
   if (payload) speakDecision(decision, payload);
 }
 
@@ -140,16 +145,17 @@ async function startNavLoop() {
   setHud("phase1-loop", "camera navigation started");
   log("Navigation loop started (Phase 1)");
   tts.speak("phase one navigation started", { force: true });
-  camera.startLoop();
+  if (!camera.running) camera.startLoop();
   updateButtons();
 }
 
 async function stopNavLoop(reason = "stopped") {
   navRunning = false;
   setPill(els.algoPill, false, "Algorithm off");
-  setHud("idle", reason);
+  setHud("preview", reason);
   log(`Navigation loop stopped: ${reason}. Last payload: ${lastCommand}`);
-  camera.stopLoop();
+  // Keep camera perception preview running if camera is still on.
+  if (!camera.ready) camera.stopLoop();
   try {
     await ble.stop();
     lastCommand = "S";
@@ -165,9 +171,11 @@ async function startCamera() {
     setPill(els.camPill, true, "Camera on");
     els.btnCam.textContent = "Restart camera";
     camera.setIntervalMs(Number(els.loopMs.value));
-    setHud("camera", "running; ready for phase one navigation");
-    log("Camera started");
-    tts.speak("camera ready", { force: true });
+    // Always run perception preview so walls/free-space are visible before driving.
+    camera.startLoop();
+    setHud("camera", "perception preview on — green=floor, red=wall/obstacle");
+    log("Camera started with free-space preview");
+    tts.speak("camera ready. green is floor, red is wall", { force: true });
   } catch (err) {
     setPill(els.camPill, false, "Camera off");
     setHud("error", `camera failed: ${err.message}`);
@@ -232,8 +240,12 @@ ble.onConnectionChange = (ok) => {
 };
 
 camera.onTick = ({ sample }) => {
-  if (!navRunning) return;
-  void tickNavLoop(sample);
+  if (navRunning) {
+    void tickNavLoop(sample);
+    return;
+  }
+  // Preview-only perception while camera is on.
+  if (camera.ready && sample) renderPerception(sample, false);
 };
 
 els.btnBle.addEventListener("click", () => void toggleBle());

@@ -74,7 +74,6 @@ export class CameraPreview {
   tick() {
     if (!this.running) return;
     this.fitCanvas();
-    this.drawOverlay();
     const sample = this.captureSample();
     this.onTick?.({
       at: performance.now(),
@@ -94,18 +93,6 @@ export class CameraPreview {
     }
   }
 
-  drawOverlay() {
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    this.ctx.clearRect(0, 0, w, h);
-    this.ctx.strokeStyle = "rgba(255,255,255,0.28)";
-    this.ctx.lineWidth = 2;
-    this.ctx.beginPath();
-    this.ctx.moveTo(w / 2, 0);
-    this.ctx.lineTo(w / 2, h);
-    this.ctx.stroke();
-  }
-
   captureSample() {
     const w = this.sampleCanvas.width;
     const h = this.sampleCanvas.height;
@@ -119,8 +106,46 @@ export class CameraPreview {
     const w = this.canvas.width;
     const h = this.canvas.height;
     if (!w || !h) return;
-    this.drawOverlay();
-    if (!metrics) return;
+    ctx.clearRect(0, 0, w, h);
+
+    // Free-space mask (green) vs obstacle (red tint).
+    if (metrics?.mask && metrics.width && metrics.height) {
+      const mw = metrics.width;
+      const mh = metrics.height;
+      const overlay = ctx.createImageData(mw, mh);
+      for (let i = 0; i < metrics.mask.length; i += 1) {
+        const o = i * 4;
+        if (metrics.mask[i]) {
+          overlay.data[o] = 40;
+          overlay.data[o + 1] = 200;
+          overlay.data[o + 2] = 120;
+          overlay.data[o + 3] = 70;
+        } else {
+          // Only tint lower 80% so HUD stays readable.
+          const y = Math.floor(i / mw);
+          if (y > mh * 0.2) {
+            overlay.data[o] = 220;
+            overlay.data[o + 1] = 60;
+            overlay.data[o + 2] = 60;
+            overlay.data[o + 3] = 55;
+          }
+        }
+      }
+      // Upscale mask onto display canvas.
+      const tmp = document.createElement("canvas");
+      tmp.width = mw;
+      tmp.height = mh;
+      tmp.getContext("2d").putImageData(overlay, 0, 0);
+      ctx.drawImage(tmp, 0, 0, w, h);
+    }
+
+    // Center + thirds
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(w / 2, 0);
+    ctx.lineTo(w / 2, h);
+    ctx.stroke();
 
     const x1 = w / 3;
     const x2 = (2 * w) / 3;
@@ -133,25 +158,35 @@ export class CameraPreview {
     ctx.lineTo(x2, h);
     ctx.stroke();
 
-    const barY = h - 30;
+    if (!metrics) return;
+
+    const barY = h - 34;
     const barW = w / 3 - 10;
     const values = [metrics.leftClear, metrics.centerClear, metrics.rightClear];
+    const labels = ["L", "C", "R"];
     for (let i = 0; i < 3; i += 1) {
       const x = i * (w / 3) + 5;
-      ctx.fillStyle = "rgba(10,14,20,0.6)";
-      ctx.fillRect(x, barY, barW, 18);
-      ctx.fillStyle = "rgba(61,186,138,0.9)";
-      ctx.fillRect(x, barY, barW * values[i], 18);
-      ctx.strokeStyle = "rgba(255,255,255,0.2)";
-      ctx.strokeRect(x, barY, barW, 18);
+      ctx.fillStyle = "rgba(10,14,20,0.7)";
+      ctx.fillRect(x, barY, barW, 22);
+      ctx.fillStyle = values[i] < 0.12 ? "rgba(220,80,80,0.95)" : "rgba(61,186,138,0.95)";
+      ctx.fillRect(x, barY, barW * Math.max(0, Math.min(1, values[i] * 2.2)), 22);
+      ctx.strokeStyle = "rgba(255,255,255,0.25)";
+      ctx.strokeRect(x, barY, barW, 22);
+      ctx.fillStyle = "#e8eef4";
+      ctx.font = "600 11px system-ui, sans-serif";
+      ctx.fillText(
+        `${labels[i]} ${(values[i] * 100).toFixed(0)}%`,
+        x + 6,
+        barY + 15
+      );
     }
 
     if (decision) {
-      ctx.fillStyle = "rgba(8,12,18,0.72)";
-      ctx.fillRect(8, 8, Math.min(w - 16, 260), 26);
+      ctx.fillStyle = "rgba(8,12,18,0.78)";
+      ctx.fillRect(8, 8, Math.min(w - 16, 320), 28);
       ctx.fillStyle = "#cfe8d9";
       ctx.font = "600 13px system-ui, sans-serif";
-      ctx.fillText(`${decision.cmd}  ${decision.detail}`, 14, 26);
+      ctx.fillText(`${decision.cmd}:${decision.turn ?? 0}  ${decision.detail}`, 14, 27);
     }
   }
 }
