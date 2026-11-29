@@ -216,7 +216,8 @@ async function startCamera() {
       );
     }
 
-    // One orientation pass for this camera session; then remember it.
+    // Every camera connect/restart: force a fresh orientation scan.
+    vision.setAutoOrient(els.autoOrient.checked);
     vision.resetOrientationSession();
     syncMountControls();
     vision.onFrame = onVisionFrame;
@@ -224,10 +225,10 @@ async function startCamera() {
     announce(
       "vision",
       vision.autoOrient
-        ? "scanning orientation once, then remembering it"
+        ? "scanning orientations after camera connect"
         : `fixed orientation ${vision.orientationLabel}`,
       vision.autoOrient
-        ? "scanning orientation once, then I will remember it"
+        ? "camera connected, scanning orientations"
         : `using ${vision.orientationLabel}`,
       { force: true, priority: "low" }
     );
@@ -279,20 +280,23 @@ function intentLabel(cmd, turn) {
   return "forward";
 }
 
-/** Human intent + raw BLE payload (forward-only; invert only fixes motor polarity). */
+/** Human intent + raw BLE payload. Stop returns no speak text. */
 function describeBleCommand(intentCmd, sentCmd, turn) {
-  const driveLetter = sentCmd === "B" || sentCmd === "F" ? sentCmd : null;
   const raw =
     sentCmd === "S" || sentCmd === "L" || sentCmd === "R"
       ? sentCmd
       : `${sentCmd}:${turn}`;
-  const intent = intentLabel(intentCmd === "B" ? "F" : intentCmd, turn);
 
-  let payloadSpeak = `payload ${sentCmd}`;
-  if (driveLetter) {
-    const turnSpeak = turn < 0 ? `minus ${-turn}` : String(turn);
-    payloadSpeak = `payload ${driveLetter} colon ${turnSpeak}`;
+  if (sentCmd === "S" || intentCmd === "S") {
+    return { raw, speak: "" };
   }
+
+  const intent = intentLabel(intentCmd === "B" ? "F" : intentCmd, turn);
+  const turnSpeak = turn < 0 ? `minus ${-turn}` : String(turn);
+  const payloadSpeak =
+    sentCmd === "L" || sentCmd === "R"
+      ? `payload ${sentCmd}`
+      : `payload ${sentCmd} colon ${turnSpeak}`;
   return {
     raw,
     speak: `command ${intent}. ${payloadSpeak}`,
@@ -309,8 +313,11 @@ async function applyDecision(decision) {
 
   if (!els.driveEnabled.checked || !ble.connected) {
     setHud(decision.state, detail);
-    if (!isStop) announce(decision.state, detail, decision.speak, { priority: "high" });
-    else log(`${decision.state}: ${detail}`);
+    if (!isStop && decision.speak) {
+      announce(decision.state, detail, decision.speak, { priority: "high" });
+    } else {
+      log(`${decision.state}: ${detail}`);
+    }
     return;
   }
 
@@ -325,8 +332,8 @@ async function applyDecision(decision) {
     lastPayload = raw;
     lastSendAt = now;
     setHud(decision.state, detail);
-    // Speak only motion: forward / left / right — never stop.
-    if (!isStop) {
+    // Speak only forward / left / right — never stop / payload S.
+    if (!isStop && cmdSpeak) {
       announce(decision.state, detail, cmdSpeak, { priority: "high" });
     } else {
       log(`${decision.state}: ${detail}`);
@@ -369,8 +376,8 @@ async function startFollow() {
   vision.startDetect();
 }
 
-async function stopFollow(reason = "stopped") {
-  if (!following && reason === "stopped") {
+async function stopFollow(reason = "idle") {
+  if (!following && reason === "idle") {
     await ble.stop();
     return;
   }
@@ -378,7 +385,9 @@ async function stopFollow(reason = "stopped") {
   vision.onFrame = onVisionFrame;
   setPill(els.runPill, false, "Stopped");
   updateRunButtons();
-  announce("follow", reason, "stopped", { force: true });
+  setHud("idle", reason);
+  log(`follow: ${reason}`);
+  // No TTS for stop / idle.
   try {
     await ble.stop();
   } catch {

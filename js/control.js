@@ -25,7 +25,7 @@ export function decideFollow(person, settings) {
       turn: 0,
       state: "too-close",
       detail: `${parts} too close (${pct(person.heightRatio)})`,
-      speak: `${parts} too close, stopping`,
+      speak: "",
     };
   }
 

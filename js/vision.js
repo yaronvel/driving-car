@@ -445,12 +445,10 @@ export class PersonVision {
     this.busy = true;
 
     try {
-      // After first recognition, orientation stays frozen until Restart camera.
-      if (
-        this.autoOrient &&
-        this._scanning &&
-        !this._orientationLocked
-      ) {
+      // Until first lock after camera connect: keep scanning orientations.
+      const needsScan = this.autoOrient && !this._orientationLocked;
+      if (needsScan) {
+        this._scanning = true;
         const orient = ORIENTATIONS[this._scanIndex % ORIENTATIONS.length];
         this._applyOrientation(orient);
         this.onStatus?.({
@@ -462,6 +460,10 @@ export class PersonVision {
         this._draw(person);
 
         if (person) {
+          const rank = person.pointCount * 10 + person.score;
+          if (!this._bestScan || rank > this._bestScan.rank) {
+            this._bestScan = { orient: { ...orient }, person, rank };
+          }
           this._lockOrientation(
             orient,
             person,
@@ -492,13 +494,11 @@ export class PersonVision {
           }
         }
       } else {
-        // Ensure we never re-enter scan after lock.
-        this._scanning = false;
         const person = await this._estimate();
         this._draw(person);
         this.lastPerson = person;
-        // If auto-orient was off and we see someone, freeze current orientation.
-        if (person && !this._orientationLocked) {
+        // Manual orientation mode: freeze once we see someone.
+        if (person && !this._orientationLocked && !this.autoOrient) {
           this._lockOrientation(
             null,
             person,

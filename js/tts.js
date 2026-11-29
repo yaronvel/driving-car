@@ -4,6 +4,17 @@
 
 const PRIORITY = { low: 0, normal: 1, high: 2 };
 
+/** Never speak motor stop / payload S chatter. */
+function isStopSpeech(text) {
+  const t = text.toLowerCase();
+  if (/\bpayload\s*s\b/.test(t)) return true;
+  if (/\bcommand\s+stop\b/.test(t)) return true;
+  if (t === "stop" || t === "stopped" || t === "stopping") return true;
+  if (/\bstopping\b/.test(t)) return true;
+  if (/\btoo close, stopping\b/.test(t)) return true;
+  return false;
+}
+
 export class DebugTts {
   constructor() {
     this.enabled = true;
@@ -28,6 +39,7 @@ export class DebugTts {
   /**
    * Speak status aloud.
    * Higher priority (e.g. motor commands) interrupts lower (e.g. orientation).
+   * Stop / payload S is always suppressed.
    * @param {string} text
    * @param {{force?: boolean, gapMs?: number, priority?: SpeakPriority}} [opts]
    */
@@ -36,6 +48,7 @@ export class DebugTts {
 
     const normalized = String(text).replace(/\s+/g, " ").trim();
     if (!normalized) return;
+    if (isStopSpeech(normalized)) return;
 
     const now = performance.now();
     const gap = opts.gapMs ?? this.minGapMs;
@@ -52,7 +65,7 @@ export class DebugTts {
         speechSynthesis.cancel();
         this._speaking = false;
       } else {
-        return; // don't let orientation talk over a move command
+        return;
       }
     }
 
