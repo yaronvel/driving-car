@@ -73,50 +73,53 @@ export function estimateFreeSpace(sample) {
 }
 
 /**
- * Decision policy:
- * - Commands only S/F/L/R (never B)
- * - Forward by default when center is clear
- * - Turn toward more open side when blocked/asymmetric
+ * Gradual steering decision:
+ * - Prefer F:turn arcs (never spin L/R at full speed for normal avoidance)
+ * - Commands only F/S with mild turns, or soft L/R only when severely blocked
+ * - Never logical reverse (B)
  */
 export function decideNavigation(metrics) {
   const diff = metrics.leftClear - metrics.rightClear;
   const absDiff = Math.abs(diff);
+  const preferLeft = diff > 0;
 
-  if (metrics.centerClear < 0.33) {
-    if (metrics.leftClear > metrics.rightClear) {
-      return {
-        cmd: "L",
-        turn: 0,
-        state: "turn-left-blocked",
-        detail: "front blocked, left clearer",
-        speak: "front blocked, turning left",
-      };
-    }
+  // Severe front block: still prefer a soft arc if possible; only then soft pivot.
+  if (metrics.centerClear < 0.22) {
+    const turn = preferLeft ? -55 : 55;
+    const side = preferLeft ? "left" : "right";
     return {
-      cmd: "R",
-      turn: 0,
-      state: "turn-right-blocked",
-      detail: "front blocked, right clearer",
-      speak: "front blocked, turning right",
+      cmd: "F",
+      turn,
+      state: `soft-arc-${side}-blocked`,
+      detail: `front tightly blocked, soft ${side} arc ${Math.abs(turn)}`,
+      speak: `obstacle ahead, gently turning ${side}`,
     };
   }
 
-  if (absDiff > 0.16) {
-    if (diff > 0) {
-      return {
-        cmd: "L",
-        turn: 0,
-        state: "left-corridor",
-        detail: "more space left",
-        speak: "more space left, turning left",
-      };
-    }
+  // Moderate front block → gentle arc toward clearer side.
+  if (metrics.centerClear < 0.38) {
+    const turn = preferLeft ? -35 : 35;
+    const side = preferLeft ? "left" : "right";
     return {
-      cmd: "R",
-      turn: 0,
-      state: "right-corridor",
-      detail: "more space right",
-      speak: "more space right, turning right",
+      cmd: "F",
+      turn,
+      state: `arc-${side}-blocked`,
+      detail: `front blocked, gradual ${side} ${Math.abs(turn)}`,
+      speak: `obstacle ahead, turning ${side} slowly`,
+    };
+  }
+
+  // Corridor bias → very mild arc.
+  if (absDiff > 0.14) {
+    const magnitude = Math.min(28, Math.max(14, Math.round(absDiff * 90)));
+    const turn = preferLeft ? -magnitude : magnitude;
+    const side = preferLeft ? "left" : "right";
+    return {
+      cmd: "F",
+      turn,
+      state: `arc-${side}`,
+      detail: `more space ${side}, mild turn ${magnitude}`,
+      speak: `more space ${side}, turning slowly`,
     };
   }
 

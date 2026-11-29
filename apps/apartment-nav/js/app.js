@@ -24,6 +24,9 @@ const els = {
   ttsEnabled: document.getElementById("tts-enabled"),
   dryRun: document.getElementById("dry-run"),
   invertDirections: document.getElementById("invert-directions"),
+  invertSteer: document.getElementById("invert-steer"),
+  maxTurn: document.getElementById("max-turn"),
+  maxTurnOut: document.getElementById("max-turn-out"),
   loopMs: document.getElementById("loop-ms"),
   loopMsOut: document.getElementById("loop-ms-out"),
 };
@@ -54,6 +57,7 @@ function updateButtons() {
 
 function syncLoopSlider() {
   els.loopMsOut.textContent = els.loopMs.value;
+  els.maxTurnOut.textContent = els.maxTurn.value;
 }
 
 function mapForwardCmd() {
@@ -62,8 +66,24 @@ function mapForwardCmd() {
 }
 
 function mapCommandForHardware(cmd, turn) {
-  if (cmd === "F") return { cmd: mapForwardCmd(), turn };
-  if (cmd === "L" || cmd === "R" || cmd === "S") return { cmd, turn };
+  let mappedCmd = cmd;
+  let mappedTurn = turn;
+
+  if (els.invertSteer.checked) {
+    if (mappedCmd === "L") mappedCmd = "R";
+    else if (mappedCmd === "R") mappedCmd = "L";
+    mappedTurn = -mappedTurn;
+  }
+
+  // Cap gradual arcs so obstacle turns stay slow.
+  const maxTurn = Number(els.maxTurn.value) || 35;
+  if (mappedTurn > maxTurn) mappedTurn = maxTurn;
+  if (mappedTurn < -maxTurn) mappedTurn = -maxTurn;
+
+  if (mappedCmd === "F") return { cmd: mapForwardCmd(), turn: mappedTurn };
+  if (mappedCmd === "L" || mappedCmd === "R" || mappedCmd === "S") {
+    return { cmd: mappedCmd, turn: 0 };
+  }
   return { cmd: "S", turn: 0 };
 }
 
@@ -85,8 +105,7 @@ async function sendDrive(cmd, turn = 0) {
 }
 
 function speakDecision(decision, payload) {
-  const mode = els.dryRun.checked ? "dry run, not sending motors" : "sending motors";
-  const sentence = `${decision.speak}. ${mode}. payload ${payload}`;
+  const sentence = `${decision.speak}. payload ${payload}`;
   const now = performance.now();
   const changed = sentence !== lastDecisionSpeak;
   if (changed || now - lastDecisionAt > 1500) {
@@ -118,17 +137,9 @@ async function startNavLoop() {
   if (!ble.connected || !camera.ready) return;
   navRunning = true;
   setPill(els.algoPill, true, "Algorithm on");
-  const mode = els.dryRun.checked
-    ? "dry run — motors will NOT move"
-    : "live — sending motor commands over BLE";
-  setHud("phase1-loop", `camera navigation started (${mode})`);
-  log(`Navigation loop started (Phase 1). ${mode}`);
-  tts.speak(
-    els.dryRun.checked
-      ? "phase one started in dry run. motors will not move"
-      : "phase one started. sending motor commands",
-    { force: true }
-  );
+  setHud("phase1-loop", "camera navigation started");
+  log("Navigation loop started (Phase 1)");
+  tts.speak("phase one navigation started", { force: true });
   camera.startLoop();
   updateButtons();
 }
@@ -230,6 +241,13 @@ els.btnCam.addEventListener("click", () => void startCamera());
 els.btnAlgo.addEventListener("click", () => void startNavLoop());
 els.btnStop.addEventListener("click", () => void emergencyStop());
 els.ttsEnabled.addEventListener("change", () => tts.setEnabled(els.ttsEnabled.checked));
+els.invertSteer.addEventListener("change", () => {
+  tts.speak(
+    els.invertSteer.checked ? "left right inverted" : "left right normal",
+    { force: true }
+  );
+});
+els.maxTurn.addEventListener("input", syncLoopSlider);
 els.loopMs.addEventListener("input", () => {
   syncLoopSlider();
   camera.setIntervalMs(Number(els.loopMs.value));
@@ -242,4 +260,4 @@ window.addEventListener("pagehide", () => {
 syncLoopSlider();
 tts.setEnabled(els.ttsEnabled.checked);
 setHud("idle", "connect BLE and start camera");
-log("Phase 1 ready. Camera decisions drive only forward/left/right/stop.");
+log("Phase 1 ready. Gradual F:turn arcs for obstacles; invert left/right available.");

@@ -13,7 +13,7 @@
       <h1>Apartment Nav</h1>
       <span class="version">phase1-v0.2.1</span>
     </div>
-    <p class="tag">Camera free-space + wall cues + BLE navigation</p>
+    <p class="tag">Gradual arcs · free-space cues · forward/left/right only</p>
   </header>
 
   <main>
@@ -47,12 +47,21 @@
           Speak debug status
         </label>
         <label class="check">
-          <input type="checkbox" id="dry-run" />
+          <input type="checkbox" id="dry-run" checked />
           Dry run (do not send motor commands)
         </label>
         <label class="check">
           <input type="checkbox" id="invert-directions" checked />
           Invert motor polarity (use B as physical forward)
+        </label>
+        <label class="check">
+          <input type="checkbox" id="invert-steer" />
+          Invert left / right
+        </label>
+        <label>
+          Max gradual turn (−100…100)
+          <input type="range" id="max-turn" min="10" max="70" step="1" value="35" />
+          <output id="max-turn-out">35</output>
         </label>
         <label>
           Loop interval (ms)
