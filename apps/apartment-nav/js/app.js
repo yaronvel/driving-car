@@ -85,7 +85,8 @@ async function sendDrive(cmd, turn = 0) {
 }
 
 function speakDecision(decision, payload) {
-  const sentence = `${decision.speak}. payload ${payload}`;
+  const mode = els.dryRun.checked ? "dry run, not sending motors" : "sending motors";
+  const sentence = `${decision.speak}. ${mode}. payload ${payload}`;
   const now = performance.now();
   const changed = sentence !== lastDecisionSpeak;
   if (changed || now - lastDecisionAt > 1500) {
@@ -117,9 +118,17 @@ async function startNavLoop() {
   if (!ble.connected || !camera.ready) return;
   navRunning = true;
   setPill(els.algoPill, true, "Algorithm on");
-  setHud("phase1-loop", "camera navigation started");
-  log("Navigation loop started (Phase 1)");
-  tts.speak("phase one navigation started", { force: true });
+  const mode = els.dryRun.checked
+    ? "dry run — motors will NOT move"
+    : "live — sending motor commands over BLE";
+  setHud("phase1-loop", `camera navigation started (${mode})`);
+  log(`Navigation loop started (Phase 1). ${mode}`);
+  tts.speak(
+    els.dryRun.checked
+      ? "phase one started in dry run. motors will not move"
+      : "phase one started. sending motor commands",
+    { force: true }
+  );
   camera.startLoop();
   updateButtons();
 }
