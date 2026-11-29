@@ -25,8 +25,6 @@ const els = {
   dryRun: document.getElementById("dry-run"),
   invertDirections: document.getElementById("invert-directions"),
   invertSteer: document.getElementById("invert-steer"),
-  maxTurn: document.getElementById("max-turn"),
-  maxTurnOut: document.getElementById("max-turn-out"),
   loopMs: document.getElementById("loop-ms"),
   loopMsOut: document.getElementById("loop-ms-out"),
 };
@@ -35,6 +33,11 @@ let navRunning = false;
 let lastCommand = "S";
 let lastDecisionSpeak = "";
 let lastDecisionAt = 0;
+let lastSpinAt = 0;
+
+/** Keep wall-detection decisions as L/R, but pulse them slowly. */
+const SPIN_NUDGE_MS = 70;
+const SPIN_PERIOD_MS = 950;
 
 function log(msg) {
   const line = `${new Date().toLocaleTimeString()}  ${msg}`;
@@ -57,7 +60,6 @@ function updateButtons() {
 
 function syncLoopSlider() {
   els.loopMsOut.textContent = els.loopMs.value;
-  els.maxTurnOut.textContent = els.maxTurn.value;
 }
 
 function mapForwardCmd() {
@@ -68,18 +70,11 @@ function mapForwardCmd() {
 function mapCommandForHardware(cmd, turn) {
   let mappedCmd = cmd;
   let mappedTurn = turn;
-
-  if (els.invertSteer.checked) {
+  if (els.invertSteer?.checked) {
     if (mappedCmd === "L") mappedCmd = "R";
     else if (mappedCmd === "R") mappedCmd = "L";
     mappedTurn = -mappedTurn;
   }
-
-  // Cap gradual arcs so obstacle turns stay slow.
-  const maxTurn = Number(els.maxTurn.value) || 35;
-  if (mappedTurn > maxTurn) mappedTurn = maxTurn;
-  if (mappedTurn < -maxTurn) mappedTurn = -maxTurn;
-
   if (mappedCmd === "F") return { cmd: mapForwardCmd(), turn: mappedTurn };
   if (mappedCmd === "L" || mappedCmd === "R" || mappedCmd === "S") {
     return { cmd: mappedCmd, turn: 0 };
@@ -87,9 +82,39 @@ function mapCommandForHardware(cmd, turn) {
   return { cmd: "S", turn: 0 };
 }
 
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
 async function sendDrive(cmd, turn = 0) {
   if (!ble.connected) return "";
   const mapped = mapCommandForHardware(cmd, turn);
+
+  // Slow left/right: short nudge, then coast stopped until next period.
+  if (mapped.cmd === "L" || mapped.cmd === "R") {
+    const now = performance.now();
+    if (now - lastSpinAt < SPIN_PERIOD_MS) {
+      if (els.dryRun.checked) {
+        lastCommand = "S";
+        return "S";
+      }
+      await ble.send("S");
+      lastCommand = "S";
+      return "S";
+    }
+    lastSpinAt = now;
+    if (els.dryRun.checked) {
+      log(`DRY-RUN BLE slow-turn nudge ${mapped.cmd}`);
+      lastCommand = mapped.cmd;
+      return mapped.cmd;
+    }
+    await ble.send(mapped.cmd);
+    await sleep(SPIN_NUDGE_MS);
+    if (ble.connected) await ble.send("S");
+    lastCommand = mapped.cmd;
+    return mapped.cmd;
+  }
+
   if (els.dryRun.checked) {
     const payloadDry =
       mapped.cmd === "S" || mapped.cmd === "L" || mapped.cmd === "R"
@@ -105,7 +130,8 @@ async function sendDrive(cmd, turn = 0) {
 }
 
 function speakDecision(decision, payload) {
-  const sentence = `${decision.speak}. payload ${payload}`;
+  const mode = els.dryRun.checked ? "dry run, not sending motors" : "sending motors";
+  const sentence = `${decision.speak}. ${mode}. payload ${payload}`;
   const now = performance.now();
   const changed = sentence !== lastDecisionSpeak;
   if (changed || now - lastDecisionAt > 1500) {
@@ -121,20 +147,15 @@ function buildDecision(sample) {
   return { metrics, decision };
 }
 
-function renderPerception(sample, drive = false) {
-  const { metrics, decision } = buildDecision(sample);
-  camera.drawPhase1Overlay(metrics, decision);
-  setHud(
-    drive ? decision.state : "preview",
-    `${decision.detail} | L ${(metrics.leftClear * 100).toFixed(0)}% C ${(metrics.centerClear * 100).toFixed(0)}% R ${(metrics.rightClear * 100).toFixed(0)}%`
-  );
-  return { metrics, decision };
-}
-
 async function tickNavLoop(sample) {
   if (!navRunning) return;
-  const { decision } = renderPerception(sample, true);
+  const { metrics, decision } = buildDecision(sample);
   const payload = await sendDrive(decision.cmd, decision.turn);
+  setHud(
+    decision.state,
+    `${decision.detail} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)}`
+  );
+  camera.drawPhase1Overlay(metrics, decision);
   if (payload) speakDecision(decision, payload);
 }
 
@@ -142,20 +163,27 @@ async function startNavLoop() {
   if (!ble.connected || !camera.ready) return;
   navRunning = true;
   setPill(els.algoPill, true, "Algorithm on");
-  setHud("phase1-loop", "camera navigation started");
-  log("Navigation loop started (Phase 1)");
-  tts.speak("phase one navigation started", { force: true });
-  if (!camera.running) camera.startLoop();
+  const mode = els.dryRun.checked
+    ? "dry run — motors will NOT move"
+    : "live — sending motor commands over BLE";
+  setHud("phase1-loop", `camera navigation started (${mode})`);
+  log(`Navigation loop started (Phase 1). ${mode}`);
+  tts.speak(
+    els.dryRun.checked
+      ? "phase one started in dry run. motors will not move"
+      : "phase one started. sending motor commands",
+    { force: true }
+  );
+  camera.startLoop();
   updateButtons();
 }
 
 async function stopNavLoop(reason = "stopped") {
   navRunning = false;
   setPill(els.algoPill, false, "Algorithm off");
-  setHud("preview", reason);
+  setHud("idle", reason);
   log(`Navigation loop stopped: ${reason}. Last payload: ${lastCommand}`);
-  // Keep camera perception preview running if camera is still on.
-  if (!camera.ready) camera.stopLoop();
+  camera.stopLoop();
   try {
     await ble.stop();
     lastCommand = "S";
@@ -171,11 +199,9 @@ async function startCamera() {
     setPill(els.camPill, true, "Camera on");
     els.btnCam.textContent = "Restart camera";
     camera.setIntervalMs(Number(els.loopMs.value));
-    // Always run perception preview so walls/free-space are visible before driving.
-    camera.startLoop();
-    setHud("camera", "perception preview on — green=floor, red=wall/obstacle");
-    log("Camera started with free-space preview");
-    tts.speak("camera ready. green is floor, red is wall", { force: true });
+    setHud("camera", "running; ready for phase one navigation");
+    log("Camera started");
+    tts.speak("camera ready", { force: true });
   } catch (err) {
     setPill(els.camPill, false, "Camera off");
     setHud("error", `camera failed: ${err.message}`);
@@ -240,12 +266,8 @@ ble.onConnectionChange = (ok) => {
 };
 
 camera.onTick = ({ sample }) => {
-  if (navRunning) {
-    void tickNavLoop(sample);
-    return;
-  }
-  // Preview-only perception while camera is on.
-  if (camera.ready && sample) renderPerception(sample, false);
+  if (!navRunning) return;
+  void tickNavLoop(sample);
 };
 
 els.btnBle.addEventListener("click", () => void toggleBle());
@@ -253,13 +275,12 @@ els.btnCam.addEventListener("click", () => void startCamera());
 els.btnAlgo.addEventListener("click", () => void startNavLoop());
 els.btnStop.addEventListener("click", () => void emergencyStop());
 els.ttsEnabled.addEventListener("change", () => tts.setEnabled(els.ttsEnabled.checked));
-els.invertSteer.addEventListener("change", () => {
+els.invertSteer?.addEventListener("change", () => {
   tts.speak(
     els.invertSteer.checked ? "left right inverted" : "left right normal",
     { force: true }
   );
 });
-els.maxTurn.addEventListener("input", syncLoopSlider);
 els.loopMs.addEventListener("input", () => {
   syncLoopSlider();
   camera.setIntervalMs(Number(els.loopMs.value));
@@ -272,4 +293,4 @@ window.addEventListener("pagehide", () => {
 syncLoopSlider();
 tts.setEnabled(els.ttsEnabled.checked);
 setHud("idle", "connect BLE and start camera");
-log("Phase 1 ready. Gradual F:turn arcs for obstacles; invert left/right available.");
+log("Phase 1 v0.2.3: restored 0.2.0 wall detection; slow L/R nudges; invert left/right available.");
