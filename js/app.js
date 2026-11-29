@@ -41,6 +41,7 @@ const els = {
 };
 
 let following = false;
+let seenBodyOnce = false;
 let lastPayload = "";
 let lastSendAt = 0;
 let modelLoading = false;
@@ -270,13 +271,13 @@ function mapTurn(turn) {
 }
 
 function intentLabel(cmd, turn) {
-  // Policy is forward-only; never describe motion as backward.
+  // Speak only forward / left / right.
   if (cmd === "S") return "stop";
   if ((cmd === "F" || cmd === "B") && turn === 0) return "forward";
-  if ((cmd === "F" || cmd === "B") && turn < 0) return `forward turn left ${-turn}`;
-  if ((cmd === "F" || cmd === "B") && turn > 0) return `forward turn right ${turn}`;
-  if (cmd === "L") return "spin left";
-  if (cmd === "R") return "spin right";
+  if ((cmd === "F" || cmd === "B") && turn < 0) return "left";
+  if ((cmd === "F" || cmd === "B") && turn > 0) return "right";
+  if (cmd === "L") return "left";
+  if (cmd === "R") return "right";
   return "forward";
 }
 
@@ -361,13 +362,17 @@ function onVisionFrame(person) {
     }
     return;
   }
-  const decision = decideFollow(person, settings());
+
+  // Continuous visual servoing: trust only this frame, not prior motion.
+  if (person) seenBodyOnce = true;
+  const decision = decideFollow(person, settings(), { seenBodyOnce });
   void applyDecision(decision);
 }
 
 async function startFollow() {
   if (!ble.connected || !vision.ready) return;
   following = true;
+  seenBodyOnce = Boolean(vision.lastPerson);
   lastPayload = "";
   setPill(els.runPill, true, "Following");
   updateRunButtons();
@@ -382,6 +387,7 @@ async function stopFollow(reason = "idle") {
     return;
   }
   following = false;
+  seenBodyOnce = false;
   vision.onFrame = onVisionFrame;
   setPill(els.runPill, false, "Stopped");
   updateRunButtons();

@@ -13,9 +13,9 @@
   <header class="top">
     <div class="title-row">
       <h1>Follow Me</h1>
-      <span class="version" id="app-version">v0.3.6</span>
+      <span class="version" id="app-version">v0.4.0</span>
     </div>
-    <p class="tag">Step 1 · any body part · auto flips · spoken debug</p>
+    <p class="tag">Step 1 · liberal legs · reactive aim · spin-search when lost</p>
   </header>
 
   <main>
@@ -75,18 +75,18 @@
         </label>
         <label>
           Center dead-zone (%)
-          <input type="range" id="deadzone" min="5" max="35" value="18" />
-          <output id="deadzone-out">18</output>
+          <input type="range" id="deadzone" min="4" max="35" value="10" />
+          <output id="deadzone-out">10</output>
         </label>
         <label>
           Too-close body size (%)
-          <input type="range" id="too-close" min="40" max="95" value="78" />
-          <output id="too-close-out">78</output>
+          <input type="range" id="too-close" min="40" max="95" value="88" />
+          <output id="too-close-out">88</output>
         </label>
         <label>
-          Min body size (% — keep low; any part can drive)
-          <input type="range" id="min-height" min="0" max="40" value="3" />
-          <output id="min-height-out">3</output>
+          Min body size (% — keep at 0; partial legs count)
+          <input type="range" id="min-height" min="0" max="40" value="0" />
+          <output id="min-height-out">0</output>
         </label>
         <label class="check">
           <input type="checkbox" id="tts-enabled" checked />

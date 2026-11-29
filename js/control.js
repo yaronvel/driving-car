@@ -1,71 +1,96 @@
 /**
- * Conservative follow-me policy for a shaky differential-drive car.
- * Any detected body part is enough to steer; only "too close" / lost stop it.
- * Motion is forward-only (F with optional turn) or stop — never reverse (B).
+ * Reactive follow-me for a shaky car.
+ * - Forward / left / right only (never reverse).
+ * - Every frame re-aims from current vision (no odometry assumption).
+ * - After a body was seen once, lost target → slow in-place right spin (360 search).
  */
 
-export function decideFollow(person, settings) {
+export function decideFollow(person, settings, memory = {}) {
+  const dead = (settings.deadzone ?? 12) / 100;
+  const seen = Boolean(memory.seenBodyOnce);
+
   if (!person) {
+    if (seen) {
+      return {
+        cmd: "R",
+        turn: 0,
+        state: "search-spin",
+        detail: "lost body — slow right spin until seen again",
+        speak: "right",
+      };
+    }
     return {
       cmd: "S",
       turn: 0,
       state: "searching",
-      detail: "no body part in view",
-      speak: "looking for you",
+      detail: "no body yet",
+      speak: "",
     };
   }
 
   const parts = person.parts || "body";
   const pts = person.pointCount || 0;
+  const error = person.cx - 0.5;
+  const absErr = Math.abs(error);
 
-  // Too-close uses body span. Single keypoints get padded boxes, so keep threshold high.
+  // Very close (often legs-only): don't charge forward; pivot to face target.
   if (person.heightRatio >= settings.tooClose) {
+    if (absErr > dead) {
+      const side = error > 0 ? "right" : "left";
+      return {
+        cmd: error > 0 ? "R" : "L",
+        turn: 0,
+        state: `close-pivot-${side}`,
+        detail: `${parts} close (${pct(person.heightRatio)}), pivot ${side}`,
+        speak: side,
+      };
+    }
     return {
       cmd: "S",
       turn: 0,
       state: "too-close",
-      detail: `${parts} too close (${pct(person.heightRatio)})`,
+      detail: `${parts} centered and close (${pct(person.heightRatio)})`,
       speak: "",
     };
   }
 
-  // Optional far filter — only if enabled via a meaningful minHeight (> ~3%).
-  if (settings.minHeight > 0.03 && person.heightRatio < settings.minHeight && pts <= 2) {
-    return {
-      cmd: "F",
-      turn: 0,
-      state: "approach",
-      detail: `${parts} weak/far (${pct(person.heightRatio)}), creeping forward`,
-      speak: `saw ${parts}, coming closer`,
-    };
-  }
-
-  const error = person.cx - 0.5;
-  const dead = settings.deadzone / 100;
-
-  if (Math.abs(error) <= dead) {
+  // Reactive aim: always steer from this frame's body/legs position.
+  // Weak/partial detections still count — creep toward them.
+  if (absErr <= dead) {
     return {
       cmd: "F",
       turn: 0,
       state: "forward",
-      detail: `${parts}, ${pts} points, straight, size ${pct(person.heightRatio)}`,
-      speak: `following ${parts} straight`,
+      detail: `${parts}, ${pts} pts, re-aim straight, size ${pct(person.heightRatio)}`,
+      speak: "forward",
     };
   }
 
   const magnitude = Math.min(
     settings.maxTurn,
-    Math.round((Math.abs(error) / 0.5) * settings.maxTurn)
+    Math.max(12, Math.round((absErr / 0.5) * settings.maxTurn))
   );
   const turn = error > 0 ? magnitude : -magnitude;
   const side = turn > 0 ? "right" : "left";
+
+  // Off-center: arc forward toward the visible part (legs OK).
+  // If nearly off-frame, prefer in-place pivot then re-check next frame.
+  if (absErr > 0.35) {
+    return {
+      cmd: error > 0 ? "R" : "L",
+      turn: 0,
+      state: `pivot-${side}`,
+      detail: `${parts} far ${side} — pivot, then re-check`,
+      speak: side,
+    };
+  }
 
   return {
     cmd: "F",
     turn,
     state: `arc-${side}`,
-    detail: `${parts}: steer ${side} ${turn}, size ${pct(person.heightRatio)}`,
-    speak: `saw ${parts}, turning ${side}`,
+    detail: `${parts}: forward + ${side} ${magnitude}, size ${pct(person.heightRatio)}`,
+    speak: side,
   };
 }
 

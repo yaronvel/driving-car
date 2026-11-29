@@ -10,10 +10,11 @@ const MIRROR_KEY = "followme.camMirror";
 const FLIP_V_KEY = "followme.camFlipV";
 const AUTO_ORIENT_KEY = "followme.autoOrient";
 
-const KEYPOINT_MIN_SCORE = 0.12;
+const KEYPOINT_MIN_SCORE = 0.05;
+const KEYPOINT_WEAK_SCORE = 0.025;
 const MIN_VISIBLE_POINTS = 1;
-const DETECT_INTERVAL_MS = 180;
-const INFER_MAX_SIDE = 192;
+const DETECT_INTERVAL_MS = 160;
+const INFER_MAX_SIDE = 224;
 
 const LOWER_BODY = new Set([
   "left_hip",
@@ -314,9 +315,21 @@ export class PersonVision {
   }
 
   _visiblePoints(pose) {
-    return (pose.keypoints || []).filter(
-      (kp) => (kp.score ?? 0) >= KEYPOINT_MIN_SCORE
+    const kps = pose.keypoints || [];
+    const strong = kps.filter((kp) => (kp.score ?? 0) >= KEYPOINT_MIN_SCORE);
+    if (strong.length) return strong;
+
+    // Very liberal: weak lower-body scraps still count (close-range legs).
+    const weakLegs = kps.filter(
+      (kp) => LOWER_BODY.has(kp.name) && (kp.score ?? 0) >= KEYPOINT_WEAK_SCORE
     );
+    if (weakLegs.length) return weakLegs;
+
+    const sorted = [...kps].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+    if (sorted[0] && (sorted[0].score ?? 0) >= KEYPOINT_WEAK_SCORE) {
+      return [sorted[0]];
+    }
+    return [];
   }
 
   _partsLabel(points) {
@@ -332,14 +345,21 @@ export class PersonVision {
   }
 
   _steerCenter(points, byName) {
+    // Prefer legs/hips when present — common when the car is close.
+    const lowerPts = points.filter((p) => LOWER_BODY.has(p.name));
+    const pool = lowerPts.length ? lowerPts : points;
+    const lowerByName = new Map(pool.map((p) => [p.name, p]));
+
     for (const [a, b] of CENTER_PAIRS) {
-      const pa = byName.get(a);
-      const pb = byName.get(b);
-      if (pa && pb) return { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
+      const pa = lowerByName.get(a) || byName.get(a);
+      const pb = lowerByName.get(b) || byName.get(b);
+      if (pa && pb && (LOWER_BODY.has(a) || lowerPts.length === 0)) {
+        return { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
+      }
     }
-    // Strongest single keypoint (any body part).
-    let best = points[0];
-    for (const p of points) {
+
+    let best = pool[0];
+    for (const p of pool) {
       if ((p.score ?? 0) > (best.score ?? 0)) best = p;
     }
     return { x: best.x, y: best.y };
