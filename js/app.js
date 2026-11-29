@@ -411,9 +411,8 @@ async function startCamera() {
 
 /** Wire-level command that makes the chassis move forward (never reverse). */
 function physicalForwardCmd() {
-  // Phone position changed: reverse previous forward/back mapping.
-  // invert-drive ON => use "F" as physical forward, OFF => use "B".
-  return els.invertDrive.checked ? "F" : "B";
+  // For this current mount/wiring, invert-drive ON means "B" is forward.
+  return els.invertDrive.checked ? "B" : "F";
 }
 
 /**
