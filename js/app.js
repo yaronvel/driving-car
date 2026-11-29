@@ -50,6 +50,8 @@ let modelLoading = false;
 let lastHudDetail = "";
 let searchPulseTimer = 0;
 let lastDecisionState = "";
+let autoStartFollowArmed = false;
+let autoStartFollowBusy = false;
 
 const SEND_INTERVAL_MS = 220;
 const LOST_GRACE_MS = 700;
@@ -107,14 +109,25 @@ function announce(state, detail, speakText, opts = {}) {
 
 const INVERT_DRIVE_KEY = "followme.invertDrive";
 const INVERT_STEER_KEY = "followme.invertSteer";
+const DRIVE_POLARITY_MIGRATION_V2_KEY = "followme.drivePolarityMigratedV2";
 
 function loadDriveFixes() {
   const savedDrive = localStorage.getItem(INVERT_DRIVE_KEY);
-  // Default ON: this chassis moves backward on firmware "F".
-  els.invertDrive.checked = savedDrive === null ? true : savedDrive === "1";
+  // New phone placement: reverse prior forward/back assumption.
+  const defaultInvertDrive = false;
+  els.invertDrive.checked =
+    savedDrive === null ? defaultInvertDrive : savedDrive === "1";
   const savedSteer = localStorage.getItem(INVERT_STEER_KEY);
   // Default ON: camera/steering left-right is reversed on this mount.
   els.invertSteer.checked = savedSteer === null ? true : savedSteer === "1";
+
+  // One-time migration: flip old persisted drive polarity for existing users.
+  const migrated = localStorage.getItem(DRIVE_POLARITY_MIGRATION_V2_KEY) === "1";
+  if (!migrated && savedDrive !== null) {
+    els.invertDrive.checked = !els.invertDrive.checked;
+    saveDriveFixes();
+  }
+  localStorage.setItem(DRIVE_POLARITY_MIGRATION_V2_KEY, "1");
 }
 
 function saveDriveFixes() {
@@ -178,6 +191,8 @@ function startSearchPulse() {
 /** Hard-stop mobile algorithm when BT drops so the page does not wedge. */
 function haltAlgorithm(reason) {
   following = false;
+  autoStartFollowArmed = false;
+  autoStartFollowBusy = false;
   stopSearchPulse();
   clearBodyMemory();
   vision.onFrame = null;
@@ -323,6 +338,8 @@ async function startCamera() {
     syncMountControls();
     vision.onFrame = onVisionFrame;
     vision.startDetect();
+    autoStartFollowArmed = true;
+    autoStartFollowBusy = false;
     announce(
       "vision",
       vision.autoOrient
@@ -496,6 +513,20 @@ function onVisionFrame(person) {
   }
 
   if (!following) {
+    if (autoStartFollowArmed && person && ble.connected && !autoStartFollowBusy) {
+      autoStartFollowBusy = true;
+      autoStartFollowArmed = false;
+      announce(
+        "follow",
+        "body detected — auto start follow",
+        "body detected, starting follow",
+        { force: true, priority: "high" }
+      );
+      void startFollow().finally(() => {
+        autoStartFollowBusy = false;
+      });
+      return;
+    }
     vision.setActiveTracking(false); // look ~every 1s while idle
     if (!person) {
       if (seenBodyOnce && isBodyLost()) {
@@ -530,6 +561,7 @@ function onVisionFrame(person) {
 
 async function startFollow() {
   if (!ble.connected || !vision.ready) return;
+  autoStartFollowArmed = false;
   following = true;
   if (vision.lastPerson) noteBodySighting(vision.lastPerson);
   lastPayload = "";
@@ -557,6 +589,8 @@ async function stopFollow(reason = "idle") {
     return;
   }
   following = false;
+  autoStartFollowArmed = false;
+  autoStartFollowBusy = false;
   stopSearchPulse();
   vision.setActiveTracking(false);
   // Keep seenBodyOnce — memory lasts until camera/BT disconnect.
