@@ -1,6 +1,7 @@
 /**
  * Conservative follow-me policy for a shaky differential-drive car.
  * Any detected body part is enough to steer; only "too close" / lost stop it.
+ * Motion is forward-only (F with optional turn) or stop — never reverse (B).
  */
 
 export function decideFollow(person, settings) {

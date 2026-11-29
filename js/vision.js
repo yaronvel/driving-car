@@ -151,6 +151,7 @@ export class PersonVision {
   /**
    * Call when the user starts/restarts the camera: allow one auto-orient
    * pass, then remember that orientation for the rest of the session.
+   * This is the ONLY way to unlock orientation after first recognition.
    */
   resetOrientationSession() {
     this._orientationLocked = false;
@@ -162,6 +163,21 @@ export class PersonVision {
       this._scanning = false;
       this._orientationLocked = true;
     }
+  }
+
+  _lockOrientation(orient, person, statusText) {
+    if (orient) this._applyOrientation(orient);
+    this._scanning = false;
+    this._orientationLocked = true;
+    this._persistOrientation();
+    if (person) {
+      this.lastPerson = person;
+      this._draw(person);
+    }
+    this.onStatus?.({
+      kind: "lock",
+      text: statusText,
+    });
   }
 
   cycleRotation() {
@@ -429,7 +445,12 @@ export class PersonVision {
     this.busy = true;
 
     try {
-      if (this.autoOrient && this._scanning && !this._orientationLocked) {
+      // After first recognition, orientation stays frozen until Restart camera.
+      if (
+        this.autoOrient &&
+        this._scanning &&
+        !this._orientationLocked
+      ) {
         const orient = ORIENTATIONS[this._scanIndex % ORIENTATIONS.length];
         this._applyOrientation(orient);
         this.onStatus?.({
@@ -441,38 +462,23 @@ export class PersonVision {
         this._draw(person);
 
         if (person) {
-          const rank = person.pointCount * 10 + person.score;
-          if (!this._bestScan || rank > this._bestScan.rank) {
-            this._bestScan = { orient: { ...orient }, person, rank };
-          }
-          // Lock immediately on any body part — keep for this camera session.
-          this._scanning = false;
-          this._orientationLocked = true;
-          this._applyOrientation(orient);
-          this._persistOrientation();
-          this.lastPerson = person;
-          this.onStatus?.({
-            kind: "lock",
-            text: `locked orientation ${this.orientationLabel}, saw ${person.parts}. remembering until camera restart`,
-          });
+          this._lockOrientation(
+            orient,
+            person,
+            `locked orientation ${this.orientationLabel}, saw ${person.parts}. remembering until camera restart`
+          );
           this.onFrame?.(person);
         } else {
           this._scanIndex += 1;
           if (this._scanIndex >= ORIENTATIONS.length) {
             if (this._bestScan) {
-              this._applyOrientation(this._bestScan.orient);
-              this._persistOrientation();
-              this._scanning = false;
-              this._orientationLocked = true;
-              this.lastPerson = this._bestScan.person;
-              this._draw(this._bestScan.person);
-              this.onStatus?.({
-                kind: "lock",
-                text: `locked orientation ${this.orientationLabel}. remembering until camera restart`,
-              });
+              this._lockOrientation(
+                this._bestScan.orient,
+                this._bestScan.person,
+                `locked orientation ${this.orientationLabel}. remembering until camera restart`
+              );
               this.onFrame?.(this._bestScan.person);
             } else {
-              // Full pass with nothing found — keep scanning this session only.
               this._scanIndex = 0;
               this._bestScan = null;
               this.onStatus?.({
@@ -486,11 +492,20 @@ export class PersonVision {
           }
         }
       } else {
+        // Ensure we never re-enter scan after lock.
+        this._scanning = false;
         const person = await this._estimate();
         this._draw(person);
         this.lastPerson = person;
+        // If auto-orient was off and we see someone, freeze current orientation.
+        if (person && !this._orientationLocked) {
+          this._lockOrientation(
+            null,
+            person,
+            `locked orientation ${this.orientationLabel}, saw ${person.parts}. remembering until camera restart`
+          );
+        }
         this.onFrame?.(person);
-        // Do not rescan after lock, even if the target is temporarily lost.
       }
     } catch (err) {
       this.onStatus?.({

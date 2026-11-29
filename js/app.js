@@ -237,46 +237,55 @@ async function startCamera() {
   updateRunButtons();
 }
 
+/** Wire-level command that makes the chassis move forward (never reverse). */
+function physicalForwardCmd() {
+  // Invert swaps which firmware letter drives toward the camera target.
+  return els.invertDrive.checked ? "B" : "F";
+}
+
+/**
+ * Only stop / forward / forward-arcs. Never send a reverse drive.
+ * Intent "B" is treated as forward so the car cannot retreat.
+ */
 function mapDriveCommand(cmd) {
-  if (!els.invertDrive.checked) return cmd;
-  if (cmd === "F") return "B";
-  if (cmd === "B") return "F";
-  return cmd;
+  if (cmd === "S") return "S";
+  if (cmd === "L" || cmd === "R") {
+    // Pure spins are allowed as left/right, not reverse.
+    return cmd;
+  }
+  // F, B, or anything else that means "go" → physical forward only.
+  if (cmd === "F" || cmd === "B") return physicalForwardCmd();
+  return "S";
 }
 
 function intentLabel(cmd, turn) {
+  // Policy is forward-only; never describe motion as backward.
   if (cmd === "S") return "stop";
-  if (cmd === "F" && turn === 0) return "forward";
-  if (cmd === "F" && turn < 0) return `forward turn left ${-turn}`;
-  if (cmd === "F" && turn > 0) return `forward turn right ${turn}`;
-  if (cmd === "B" && turn === 0) return "backward";
-  if (cmd === "B" && turn < 0) return `backward turn left ${-turn}`;
-  if (cmd === "B" && turn > 0) return `backward turn right ${turn}`;
+  if ((cmd === "F" || cmd === "B") && turn === 0) return "forward";
+  if ((cmd === "F" || cmd === "B") && turn < 0) return `forward turn left ${-turn}`;
+  if ((cmd === "F" || cmd === "B") && turn > 0) return `forward turn right ${turn}`;
   if (cmd === "L") return "spin left";
   if (cmd === "R") return "spin right";
-  return cmd;
+  return "forward";
 }
 
-/** Human intent + raw BLE payload (after optional invert). */
+/** Human intent + raw BLE payload (forward-only; invert only fixes motor polarity). */
 function describeBleCommand(intentCmd, sentCmd, turn) {
+  const driveLetter = sentCmd === "B" || sentCmd === "F" ? sentCmd : null;
   const raw =
     sentCmd === "S" || sentCmd === "L" || sentCmd === "R"
       ? sentCmd
       : `${sentCmd}:${turn}`;
-  const intent = intentLabel(intentCmd, turn);
-  const inverted =
-    els.invertDrive.checked && (intentCmd === "F" || intentCmd === "B")
-      ? " inverted"
-      : "";
+  const intent = intentLabel(intentCmd === "B" ? "F" : intentCmd, turn);
 
   let payloadSpeak = `payload ${sentCmd}`;
-  if (sentCmd === "F" || sentCmd === "B") {
+  if (driveLetter) {
     const turnSpeak = turn < 0 ? `minus ${-turn}` : String(turn);
-    payloadSpeak = `payload ${sentCmd} colon ${turnSpeak}`;
+    payloadSpeak = `payload ${driveLetter} colon ${turnSpeak}`;
   }
   return {
     raw,
-    speak: `command ${intent}${inverted}. ${payloadSpeak}`,
+    speak: `command ${intent}. ${payloadSpeak}`,
   };
 }
 
