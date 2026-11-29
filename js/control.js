@@ -1,22 +1,33 @@
 /**
  * Reactive follow-me for a shaky car.
  * - Forward / left / right only (never reverse).
- * - Every frame re-aims from current vision (no odometry assumption).
- * - After a body was seen once, lost target → slow in-place right spin (360 search).
+ * - Re-aim from current vision every time a body is seen.
+ * - After a body was seen once, lost target → in-place right spin search.
  */
 
 export function decideFollow(person, settings, memory = {}) {
   const dead = (settings.deadzone ?? 12) / 100;
   const seen = Boolean(memory.seenBodyOnce);
+  const lost = Boolean(memory.lost);
 
   if (!person) {
-    if (seen) {
+    if (seen && lost) {
       return {
         cmd: "R",
         turn: 0,
         state: "search-spin",
-        detail: "lost body — slow right spin until seen again",
-        speak: "right",
+        detail: "searching — no body in view, spinning right",
+        speak: "searching for you, turning right",
+      };
+    }
+    if (seen && !lost) {
+      // Brief flicker grace — hold still for a moment.
+      return {
+        cmd: "S",
+        turn: 0,
+        state: "hold",
+        detail: "body flicker, holding",
+        speak: "",
       };
     }
     return {
@@ -33,7 +44,7 @@ export function decideFollow(person, settings, memory = {}) {
   const error = person.cx - 0.5;
   const absErr = Math.abs(error);
 
-  // Very close (often legs-only): don't charge forward; pivot to face target.
+  // Very close (often legs-only): pivot to face, don't charge.
   if (person.heightRatio >= settings.tooClose) {
     if (absErr > dead) {
       const side = error > 0 ? "right" : "left";
@@ -54,15 +65,13 @@ export function decideFollow(person, settings, memory = {}) {
     };
   }
 
-  // Reactive aim: always steer from this frame's body/legs position.
-  // Weak/partial detections still count — creep toward them.
   if (absErr <= dead) {
     return {
       cmd: "F",
       turn: 0,
       state: "forward",
-      detail: `${parts}, ${pts} pts, re-aim straight, size ${pct(person.heightRatio)}`,
-      speak: "forward",
+      detail: `${parts}, ${pts} pts, straight, size ${pct(person.heightRatio)}`,
+      speak: "", // no TTS for forward
     };
   }
 
@@ -73,8 +82,6 @@ export function decideFollow(person, settings, memory = {}) {
   const turn = error > 0 ? magnitude : -magnitude;
   const side = turn > 0 ? "right" : "left";
 
-  // Off-center: arc forward toward the visible part (legs OK).
-  // If nearly off-frame, prefer in-place pivot then re-check next frame.
   if (absErr > 0.35) {
     return {
       cmd: error > 0 ? "R" : "L",

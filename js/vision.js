@@ -10,11 +10,12 @@ const MIRROR_KEY = "followme.camMirror";
 const FLIP_V_KEY = "followme.camFlipV";
 const AUTO_ORIENT_KEY = "followme.autoOrient";
 
-const KEYPOINT_MIN_SCORE = 0.05;
-const KEYPOINT_WEAK_SCORE = 0.025;
+const KEYPOINT_MIN_SCORE = 0.04;
+const KEYPOINT_WEAK_SCORE = 0.015;
 const MIN_VISIBLE_POINTS = 1;
-const DETECT_INTERVAL_MS = 160;
-const INFER_MAX_SIDE = 224;
+const DETECT_INTERVAL_IDLE_MS = 1000;
+const DETECT_INTERVAL_ACTIVE_MS = 220;
+const INFER_MAX_SIDE = 256;
 
 const LOWER_BODY = new Set([
   "left_hip",
@@ -99,8 +100,20 @@ export class PersonVision {
     this._bestScan = null;
     /** After first successful auto-orient lock this camera session, never rescan. */
     this._orientationLocked = false;
+    /** Idle ≈ 1s between looks; active (driving/search) faster. */
+    this.detectIntervalMs = DETECT_INTERVAL_IDLE_MS;
 
     this.video.classList.add("cam-source");
+  }
+
+  setDetectInterval(ms) {
+    this.detectIntervalMs = Math.max(120, Number(ms) || DETECT_INTERVAL_IDLE_MS);
+  }
+
+  setActiveTracking(active) {
+    this.setDetectInterval(
+      active ? DETECT_INTERVAL_ACTIVE_MS : DETECT_INTERVAL_IDLE_MS
+    );
   }
 
   get ready() {
@@ -237,7 +250,7 @@ export class PersonVision {
   _schedule() {
     clearTimeout(this._timer);
     if (!this.running) return;
-    this._timer = setTimeout(() => void this._tick(), DETECT_INTERVAL_MS);
+    this._timer = setTimeout(() => void this._tick(), this.detectIntervalMs);
   }
 
   _fitCanvases() {

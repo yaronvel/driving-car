@@ -41,13 +41,19 @@ const els = {
 };
 
 let following = false;
+/** Sticks for the whole camera session after first sighting (not cleared on Stop). */
 let seenBodyOnce = false;
+let lastSeenAt = 0;
 let lastPayload = "";
 let lastSendAt = 0;
 let modelLoading = false;
 let lastHudDetail = "";
+let searchPulseTimer = 0;
+let lastDecisionState = "";
 
 const SEND_INTERVAL_MS = 220;
+const LOST_GRACE_MS = 700;
+const SEARCH_PULSE_MS = 280;
 
 function log(msg) {
   const line = `${new Date().toLocaleTimeString()}  ${msg}`;
@@ -113,8 +119,57 @@ function saveDriveFixes() {
   localStorage.setItem(INVERT_STEER_KEY, els.invertSteer.checked ? "1" : "0");
 }
 
+function clearBodyMemory() {
+  seenBodyOnce = false;
+  lastSeenAt = 0;
+  stopSearchPulse();
+}
+
+function stopSearchPulse() {
+  clearInterval(searchPulseTimer);
+  searchPulseTimer = 0;
+}
+
+/** Keep spinning right while follow is on, body was seen before, and it's been lost. */
+function startSearchPulse() {
+  if (searchPulseTimer) return;
+  searchPulseTimer = setInterval(() => {
+    if (!following || !ble.connected || !els.driveEnabled.checked) return;
+    if (!seenBodyOnce) return;
+    if (lastSeenAt && performance.now() - lastSeenAt < LOST_GRACE_MS) return;
+    // Independent of vision tick — keeps the firmware lease alive while searching.
+    const cmd = mapDriveCommand("R");
+    void ble
+      .send(cmd, 0)
+      .then(() => {
+        lastPayload = cmd;
+        lastSendAt = performance.now();
+        setHud("search-spin", "searching for you — spinning right");
+        tts.speak("searching for you, turning right", {
+          priority: "high",
+          gapMs: 2800,
+        });
+      })
+      .catch(() => {});
+  }, SEARCH_PULSE_MS);
+}
+
+function noteBodySighting(person) {
+  if (!person) return;
+  seenBodyOnce = true;
+  lastSeenAt = performance.now();
+  stopSearchPulse();
+}
+
+function isBodyLost() {
+  if (!seenBodyOnce) return false;
+  if (lastSeenAt && performance.now() - lastSeenAt < LOST_GRACE_MS) return false;
+  return true;
+}
+
 async function shutdownCamera(reason) {
   if (following) await stopFollow(reason);
+  clearBodyMemory();
   vision.stopDetect();
   vision.stopCamera();
   setPill(els.camPill, false, "Camera off");
@@ -304,6 +359,13 @@ function describeBleCommand(intentCmd, sentCmd, turn) {
   };
 }
 
+function shouldSpeakMotion(decision, cmdSpeak) {
+  if (!cmdSpeak) return false;
+  if (decision.state === "forward") return false; // no TTS for forward
+  if (decision.cmd === "S") return false;
+  return true;
+}
+
 async function applyDecision(decision) {
   const intentCmd = decision.cmd === "B" ? "F" : decision.cmd;
   const cmd = mapDriveCommand(intentCmd);
@@ -311,11 +373,25 @@ async function applyDecision(decision) {
   const { raw, speak: cmdSpeak } = describeBleCommand(intentCmd, cmd, turn);
   const detail = `${decision.detail} → BLE ${raw}`;
   const isStop = cmd === "S" || intentCmd === "S";
+  lastDecisionState = decision.state;
+
+  const driving =
+    following && !isStop && decision.state !== "hold" && decision.state !== "searching";
+  vision.setActiveTracking(following && (driving || decision.state === "search-spin"));
+
+  if (decision.state === "search-spin") {
+    startSearchPulse();
+  } else if (decision.state !== "hold") {
+    stopSearchPulse();
+  }
 
   if (!els.driveEnabled.checked || !ble.connected) {
     setHud(decision.state, detail);
-    if (!isStop && decision.speak) {
-      announce(decision.state, detail, decision.speak, { priority: "high" });
+    if (shouldSpeakMotion(decision, decision.speak || cmdSpeak)) {
+      announce(decision.state, detail, decision.speak || cmdSpeak, {
+        priority: "high",
+        gapMs: decision.state === "search-spin" ? 2800 : 2200,
+      });
     } else {
       log(`${decision.state}: ${detail}`);
     }
@@ -333,9 +409,11 @@ async function applyDecision(decision) {
     lastPayload = raw;
     lastSendAt = now;
     setHud(decision.state, detail);
-    // Speak only forward / left / right — never stop / payload S.
-    if (!isStop && cmdSpeak) {
-      announce(decision.state, detail, cmdSpeak, { priority: "high" });
+    if (shouldSpeakMotion(decision, decision.speak || cmdSpeak)) {
+      announce(decision.state, detail, decision.speak || cmdSpeak, {
+        priority: "high",
+        gapMs: decision.state === "search-spin" ? 2800 : 2200,
+      });
     } else {
       log(`${decision.state}: ${detail}`);
     }
@@ -348,37 +426,65 @@ async function applyDecision(decision) {
 }
 
 function onVisionFrame(person) {
+  // Remember any sighting for this camera session (preview or follow).
+  if (person) {
+    noteBodySighting(person);
+  }
+
   if (!following) {
+    vision.setActiveTracking(false); // look ~every 1s while idle
     if (!person) {
-      announce(
-        "preview",
-        "no body part yet",
-        "no body part yet",
-        { gapMs: 3500 }
-      );
+      if (seenBodyOnce && isBodyLost()) {
+        announce(
+          "preview",
+          "had body before — start follow to spin-search",
+          "I lost you. start follow to search",
+          { gapMs: 4000, priority: "normal" }
+        );
+      } else if (!seenBodyOnce) {
+        announce("preview", "no body part yet", "no body part yet", {
+          gapMs: 4000,
+        });
+      }
     } else {
-      const detail = `${person.parts}, ${person.pointCount} points, size ${Math.round(person.heightRatio * 100)}%, ${person.orientation}`;
+      const detail = `${person.parts}, ${person.pointCount} points, size ${Math.round(person.heightRatio * 100)}%`;
       announce("preview", detail, `I see ${person.parts}`, { gapMs: 2500 });
     }
     return;
   }
 
-  // Continuous visual servoing: trust only this frame, not prior motion.
-  if (person) seenBodyOnce = true;
-  const decision = decideFollow(person, settings(), { seenBodyOnce });
+  const lost = !person && isBodyLost();
+  if (lost) startSearchPulse();
+  else if (person) stopSearchPulse();
+
+  const decision = decideFollow(person, settings(), {
+    seenBodyOnce,
+    lost,
+  });
   void applyDecision(decision);
 }
 
 async function startFollow() {
   if (!ble.connected || !vision.ready) return;
   following = true;
-  seenBodyOnce = Boolean(vision.lastPerson);
+  if (vision.lastPerson) noteBodySighting(vision.lastPerson);
   lastPayload = "";
   setPill(els.runPill, true, "Following");
   updateRunButtons();
-  announce("follow", "started", "starting follow mode", { force: true });
+  vision.setActiveTracking(true);
+  announce(
+    "follow",
+    seenBodyOnce
+      ? "started — will spin-search if I lose you"
+      : "started — looking for you",
+    seenBodyOnce
+      ? "follow started. I will search if I lose you"
+      : "follow started",
+    { force: true, priority: "high" }
+  );
   vision.onFrame = onVisionFrame;
   vision.startDetect();
+  if (seenBodyOnce && isBodyLost()) startSearchPulse();
 }
 
 async function stopFollow(reason = "idle") {
@@ -387,13 +493,14 @@ async function stopFollow(reason = "idle") {
     return;
   }
   following = false;
-  seenBodyOnce = false;
+  stopSearchPulse();
+  vision.setActiveTracking(false);
+  // Keep seenBodyOnce — memory lasts until camera/BT disconnect.
   vision.onFrame = onVisionFrame;
   setPill(els.runPill, false, "Stopped");
   updateRunButtons();
   setHud("idle", reason);
   log(`follow: ${reason}`);
-  // No TTS for stop / idle.
   try {
     await ble.stop();
   } catch {
