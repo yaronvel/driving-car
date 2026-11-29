@@ -53,7 +53,10 @@ let lastDecisionState = "";
 
 const SEND_INTERVAL_MS = 220;
 const LOST_GRACE_MS = 700;
-const SEARCH_PULSE_MS = 280;
+/** Slow 360 search: tiny right nudge, then coast stopped for a long time. */
+const SEARCH_PULSE_MS = 2200;
+const SPIN_NUDGE_MS = 90;
+const SPIN_COAST_MS = 2000;
 
 function log(msg) {
   const line = `${new Date().toLocaleTimeString()}  ${msg}`;
@@ -130,28 +133,60 @@ function stopSearchPulse() {
   searchPulseTimer = 0;
 }
 
-/** Keep spinning right while follow is on, body was seen before, and it's been lost. */
+/**
+ * Brief L/R pulse then stop — firmware spins are full-speed, so duty-cycle
+ * them to crawl around much more slowly.
+ */
+async function nudgeSpin(intentSide) {
+  if (!ble.connected || !els.driveEnabled.checked) return;
+  const cmd = mapDriveCommand(intentSide);
+  try {
+    await ble.send(cmd, 0);
+    lastPayload = cmd;
+    lastSendAt = performance.now();
+    await new Promise((r) => setTimeout(r, SPIN_NUDGE_MS));
+    if (!ble.connected) return;
+    await ble.send("S", 0);
+    lastPayload = "S";
+    lastSendAt = performance.now();
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Slow right nudges while follow is on, body was seen before, and it's lost. */
 function startSearchPulse() {
   if (searchPulseTimer) return;
-  searchPulseTimer = setInterval(() => {
-    if (!following || !ble.connected || !els.driveEnabled.checked) return;
+  const tick = () => {
+    if (!following || !ble.connected || !els.driveEnabled.checked) {
+      stopSearchPulse();
+      return;
+    }
     if (!seenBodyOnce) return;
     if (lastSeenAt && performance.now() - lastSeenAt < LOST_GRACE_MS) return;
-    // Independent of vision tick — keeps the firmware lease alive while searching.
-    const cmd = mapDriveCommand("R");
-    void ble
-      .send(cmd, 0)
-      .then(() => {
-        lastPayload = cmd;
-        lastSendAt = performance.now();
-        setHud("search-spin", "searching for you — spinning right");
-        tts.speak("searching for you, turning right", {
-          priority: "high",
-          gapMs: 2800,
-        });
-      })
-      .catch(() => {});
-  }, SEARCH_PULSE_MS);
+    setHud("search-spin", "searching for you — slow right nudge");
+    tts.speak("searching for you, turning right", {
+      priority: "high",
+      gapMs: 4000,
+    });
+    void nudgeSpin("R");
+  };
+  tick();
+  searchPulseTimer = setInterval(tick, SEARCH_PULSE_MS);
+}
+
+/** Hard-stop mobile algorithm when BT drops so the page does not wedge. */
+function haltAlgorithm(reason) {
+  following = false;
+  stopSearchPulse();
+  clearBodyMemory();
+  vision.onFrame = null;
+  vision.stopDetect();
+  tts.cancel();
+  setPill(els.runPill, false, "Stopped");
+  setHud("idle", reason);
+  log(`halt: ${reason}`);
+  updateRunButtons();
 }
 
 function noteBodySighting(person) {
@@ -168,9 +203,12 @@ function isBodyLost() {
 }
 
 async function shutdownCamera(reason) {
-  if (following) await stopFollow(reason);
-  clearBodyMemory();
-  vision.stopDetect();
+  haltAlgorithm(reason);
+  try {
+    await ble.stop();
+  } catch {
+    /* ignore */
+  }
   vision.stopCamera();
   setPill(els.camPill, false, "Camera off");
   els.btnCam.textContent = "Start camera";
@@ -182,6 +220,8 @@ ble.onConnectionChange = (ok) => {
   setPill(els.blePill, ok, ok ? "BLE connected" : "BLE off");
   els.btnBle.textContent = ok ? "Disconnect" : "Connect car";
   if (!ok) {
+    // Stop vision/search immediately — do not keep running pose inference.
+    haltAlgorithm("bluetooth disconnected");
     void shutdownCamera("bluetooth disconnected");
   }
   updateRunButtons();
@@ -190,13 +230,18 @@ ble.onConnectionChange = (ok) => {
 async function toggleBle() {
   try {
     if (ble.connected) {
-      await ble.stop();
+      haltAlgorithm("bluetooth disconnected");
+      try {
+        await ble.stop();
+      } catch {
+        /* ignore */
+      }
       await ble.disconnect();
       await shutdownCamera("bluetooth disconnected");
       announce(
         "ble",
-        "disconnected, camera stopped",
-        "bluetooth disconnected, camera stopped",
+        "disconnected, algorithm stopped",
+        "bluetooth disconnected, algorithm stopped",
         { force: true, priority: "high" }
       );
       return;
@@ -405,14 +450,25 @@ async function applyDecision(decision) {
   }
 
   try {
-    await ble.send(cmd, turn);
-    lastPayload = raw;
-    lastSendAt = now;
-    setHud(decision.state, detail);
+    // In-place turns are full-speed in firmware — nudge then coast.
+    if (intentCmd === "L" || intentCmd === "R") {
+      if (decision.state === "search-spin") {
+        // Search pulse owns the slow right nudges.
+        setHud(decision.state, detail);
+      } else {
+        setHud(decision.state, detail);
+        void nudgeSpin(intentCmd);
+      }
+    } else {
+      await ble.send(cmd, turn);
+      lastPayload = raw;
+      lastSendAt = now;
+      setHud(decision.state, detail);
+    }
     if (shouldSpeakMotion(decision, decision.speak || cmdSpeak)) {
       announce(decision.state, detail, decision.speak || cmdSpeak, {
         priority: "high",
-        gapMs: decision.state === "search-spin" ? 2800 : 2200,
+        gapMs: decision.state === "search-spin" ? 4000 : 2200,
       });
     } else {
       log(`${decision.state}: ${detail}`);
@@ -426,6 +482,14 @@ async function applyDecision(decision) {
 }
 
 function onVisionFrame(person) {
+  // BT gone → do not keep running follow/search logic.
+  if (!ble.connected) {
+    if (following || searchPulseTimer) {
+      haltAlgorithm("bluetooth disconnected");
+    }
+    return;
+  }
+
   // Remember any sighting for this camera session (preview or follow).
   if (person) {
     noteBodySighting(person);

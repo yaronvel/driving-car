@@ -244,11 +244,15 @@ export class PersonVision {
 
   stopDetect() {
     this.running = false;
+    this.busy = false;
     clearTimeout(this._timer);
+    this._timer = 0;
+    this.onFrame = null;
   }
 
   _schedule() {
     clearTimeout(this._timer);
+    this._timer = 0;
     if (!this.running) return;
     this._timer = setTimeout(() => void this._tick(), this.detectIntervalMs);
   }
@@ -471,7 +475,8 @@ export class PersonVision {
   }
 
   async _tick() {
-    if (!this.running || this.busy) {
+    if (!this.running) return;
+    if (this.busy) {
       this._schedule();
       return;
     }
@@ -541,13 +546,15 @@ export class PersonVision {
         this.onFrame?.(person);
       }
     } catch (err) {
-      this.onStatus?.({
-        kind: "error",
-        text: `vision error ${err?.message || "unknown"}`,
-      });
+      if (this.running) {
+        this.onStatus?.({
+          kind: "error",
+          text: `vision error ${err?.message || "unknown"}`,
+        });
+      }
     } finally {
       this.busy = false;
-      this._schedule();
+      if (this.running) this._schedule();
     }
   }
 
