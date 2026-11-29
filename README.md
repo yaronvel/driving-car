@@ -1,0 +1,82 @@
+# Driving Car — Follow Me (Step 1)
+
+Phone-driven controller for an ESP32 **M5Stack Core** toy car. The phone mounts on the car, runs this page, sees you with its camera, and steers over **Bluetooth LE**. Spoken debug uses the phone’s **text-to-speech**.
+
+Live page (after GitHub Pages is on): **https://yaronvel.github.io/driving-car/**
+
+## What this step does
+
+1. Connect to the car (`Yaron-BLE`).
+2. Open the rear/environment camera.
+3. Detect the largest person in view (TensorFlow.js COCO-SSD).
+4. Drive carefully:
+   - centered → forward
+   - off-center → forward with a mild arc turn
+   - too close / too far / lost → stop
+5. Speak status changes (“following straight”, “turning left”, “too close…”.).
+
+Motor writes match the firmware lease (~550 ms): the page refreshes commands about every 200 ms while following.
+
+## Requirements
+
+| Piece | Notes |
+| --- | --- |
+| Firmware | `firmware/car_ble_v2.ino` on the M5Stack Core |
+| Phone browser | **Chrome on Android** (Web Bluetooth). iOS Safari does not support Web Bluetooth. |
+| Hosting | HTTPS (GitHub Pages) so camera + Bluetooth APIs work |
+| Power / space | Clear floor; expect mechanical tuning — start with **Send motor commands** unchecked if you only want vision+TTS |
+
+## BLE protocol (firmware)
+
+- Device name: `Yaron-BLE`
+- Service: `c45a1000-65cc-46ed-a550-a30373a92e46`
+- Characteristic (write): `c45a1001-65cc-46ed-a550-a30373a92e46`
+- Payloads: `F`, `F:<turn>`, `B`, `B:<turn>`, `L`, `R`, `S`
+- `turn` is −100…100 (negative = left). No write for ~550 ms → auto stop.
+
+## How to run a test
+
+1. Flash / power the car; confirm it advertises as `Yaron-BLE`.
+2. On the phone, open the GitHub Pages URL in Chrome.
+3. **Connect car** → pick `Yaron-BLE`.
+4. **Start camera** → allow camera; wait until “vision ready”.
+5. Optional: uncheck **Send motor commands**, walk in front of the camera, confirm box + TTS.
+6. Check **Send motor commands**, stand a few meters ahead, **Start follow**.
+7. Keep **Max turn** low (default 35) while the chassis is shaky.
+8. **Stop** (or hide the tab) to cut motors.
+
+## Careful-mode knobs
+
+- **Max turn** — caps arc steering (keep low at first).
+- **Center dead-zone** — ignore small left/right error.
+- **Too-close height** — stop when the person box is tall in the frame.
+- **Min person height** — ignore tiny / distant detections.
+
+## Project layout
+
+```
+index.html          UI
+css/style.css
+js/app.js           wiring
+js/ble.js           Web Bluetooth
+js/vision.js        camera + person detect
+js/control.js       follow policy
+js/tts.js           speech debug
+firmware/car_ble_v2.ino
+```
+
+## Next steps (later)
+
+- Smoother steering / hysteresis when the car wobbles
+- Better distance estimate (pose / depth) instead of box height alone
+- Obstacle awareness
+- Optional local `python -m http.server` only helps on desktop; phones still need HTTPS for a real run
+
+## Local preview (desktop)
+
+```bash
+cd driving-car
+python3 -m http.server 8080
+```
+
+Open `http://localhost:8080` — Bluetooth still needs a supported browser; camera works on localhost.
