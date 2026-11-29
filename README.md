@@ -40,13 +40,17 @@ Motor writes match the firmware lease (~550 ms): the page refreshes commands a
 2. On the phone, open the GitHub Pages URL in Chrome.
 3. **Connect car** → pick `Yaron-BLE`.
 4. **Start camera** → allow camera; wait until “vision ready”.
-5. Optional: uncheck **Send motor commands**, walk in front of the camera, confirm box + TTS.
-6. Check **Send motor commands**, stand a few meters ahead, **Start follow**.
-7. Keep **Max turn** low (default 35) while the chassis is shaky.
-8. **Stop** (or hide the tab) to cut motors.
+5. With the phone still mounted, use **Phone mount orientation** / **Rotate +90°** until *you* look upright in the preview and a green box locks on. Try **180°** if the phone is upside down.
+6. Optional: uncheck **Send motor commands**, walk in front of the camera, confirm box + TTS.
+7. If left/right steering feels inverted, enable **Mirror image**.
+8. Check **Send motor commands**, stand a few meters ahead, **Start follow**.
+9. Keep **Max turn** low (default 35) while the chassis is shaky.
+10. **Stop** (or hide the tab) to cut motors.
 
 ## Careful-mode knobs
 
+- **Phone mount orientation** — rotate the camera frame before detection (0/90/180/270). Needed when the phone is tilted or upside-down on the car.
+- **Mirror image** — flip left/right if steering goes the wrong way.
 - **Max turn** — caps arc steering (keep low at first).
 - **Center dead-zone** — ignore small left/right error.
 - **Too-close height** — stop when the person box is tall in the frame.

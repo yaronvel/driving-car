@@ -31,6 +31,9 @@ const els = {
   tooCloseOut: document.getElementById("too-close-out"),
   minHeight: document.getElementById("min-height"),
   minHeightOut: document.getElementById("min-height-out"),
+  camRotation: document.getElementById("cam-rotation"),
+  camMirror: document.getElementById("cam-mirror"),
+  btnRotate: document.getElementById("btn-rotate"),
 };
 
 let following = false;
@@ -103,6 +106,17 @@ async function toggleBle() {
   updateRunButtons();
 }
 
+function syncMountControls() {
+  els.camRotation.value = String(vision.rotation);
+  els.camMirror.checked = vision.mirror;
+}
+
+function applyMountFromUi() {
+  vision.setRotation(Number(els.camRotation.value));
+  vision.setMirror(els.camMirror.checked);
+  log(`Mount correction: ${vision.rotation}°${vision.mirror ? ", mirrored" : ""}`);
+}
+
 async function startCamera() {
   try {
     log("Starting camera…");
@@ -121,6 +135,14 @@ async function startCamera() {
       log("Vision model ready");
       tts.speak("vision ready", { force: true });
     }
+
+    // Preview runs even before follow, so you can fix mount orientation first.
+    vision.onFrame = onVisionFrame;
+    vision.startDetect();
+    log(
+      `Mount correction ${vision.rotation}° — rotate until you appear upright in the preview`
+    );
+    tts.speak("rotate the mount setting until you look upright", { force: true });
   } catch (err) {
     modelLoading = false;
     setPill(els.camPill, false, "Camera off");
@@ -152,7 +174,11 @@ async function applyDecision(decision) {
 }
 
 function onVisionFrame(person) {
-  if (!following) return;
+  if (!following) {
+    if (!person) setHud("preview", "no person — try another mount orientation");
+    else setHud("preview", `person ${Math.round(person.score * 100)}%, height ${Math.round(person.heightRatio * 100)}%`);
+    return;
+  }
   const decision = decideFollow(person, settings());
   void applyDecision(decision);
 }
@@ -175,8 +201,8 @@ async function stopFollow(reason = "stopped") {
     return;
   }
   following = false;
-  vision.stopDetect();
-  vision.onFrame = null;
+  // Keep camera preview/detection running for mount tuning.
+  vision.onFrame = onVisionFrame;
   setPill(els.runPill, false, "Stopped");
   setHud("idle", reason);
   updateRunButtons();
@@ -198,6 +224,15 @@ els.ttsEnabled.addEventListener("change", () => {
   tts.setEnabled(els.ttsEnabled.checked);
 });
 
+els.camRotation.addEventListener("change", applyMountFromUi);
+els.camMirror.addEventListener("change", applyMountFromUi);
+els.btnRotate.addEventListener("click", () => {
+  const deg = vision.cycleRotation();
+  els.camRotation.value = String(deg);
+  log(`Mount correction: ${deg}°`);
+  tts.speak(`${deg} degrees`, { force: true });
+});
+
 for (const input of [els.maxTurn, els.deadzone, els.tooClose, els.minHeight]) {
   input.addEventListener("input", syncOutputs);
 }
@@ -211,8 +246,9 @@ window.addEventListener("pagehide", () => {
 });
 
 syncOutputs();
+syncMountControls();
 tts.setEnabled(els.ttsEnabled.checked);
-log("Ready. Use Chrome on Android. Connect car → start camera → start follow.");
+log("Ready. Use Chrome on Android. Connect car → start camera → fix mount orientation → start follow.");
 setHud("idle", "connect BLE, then start");
 
 if (!navigator.bluetooth) {
