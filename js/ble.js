@@ -21,7 +21,7 @@ export class CarBle {
   async connect() {
     if (!navigator.bluetooth) {
       throw new Error(
-        "Web Bluetooth is not available. Use Chrome on Android over HTTPS."
+        "Web Bluetooth is not available. Use Chrome on Android, or Bluefy on iPhone."
       );
     }
 
@@ -66,18 +66,13 @@ export class CarBle {
         ? cmd
         : `${cmd}:${turnClamped}`;
     const bytes = encoder.encode(payload);
-    const props = this.characteristic.properties || {};
-    // Prefer write-with-response so iPhone/Bluefy works; Android supports both.
-    if (props.write) {
+    // Always try write-with-response first (needed on iPhone/Bluefy).
+    // Fall back to without-response for Android stacks that prefer it.
+    // Do not trust properties alone — Bluefy can misreport them.
+    try {
       await this.characteristic.writeValue(bytes);
-    } else if (props.writeWithoutResponse) {
+    } catch {
       await this.characteristic.writeValueWithoutResponse(bytes);
-    } else {
-      try {
-        await this.characteristic.writeValue(bytes);
-      } catch {
-        await this.characteristic.writeValueWithoutResponse(bytes);
-      }
     }
     return payload;
   }
