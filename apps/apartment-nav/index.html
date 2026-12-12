@@ -11,9 +11,9 @@
   <header class="top">
     <div class="title-row">
       <h1>Apartment Nav</h1>
-      <span class="version">phase1-v0.2.3</span>
+      <span class="version" id="app-version">phase1-v0.3.0</span>
     </div>
-    <p class="tag">Camera free-space + wall cues + BLE navigation</p>
+    <p class="tag">Camera free-space + compass 3–7° turns + BLE</p>
   </header>
 
   <main>
@@ -22,7 +22,7 @@
       <canvas id="overlay"></canvas>
       <div class="hud">
         <span id="hud-state">idle</span>
-        <span id="hud-detail">connect BLE and start camera</span>
+        <span id="hud-detail">connect BLE, camera, and compass</span>
       </div>
     </section>
 
@@ -30,12 +30,14 @@
       <div class="row">
         <div class="pill" id="ble-pill" data-ok="false">BLE off</div>
         <div class="pill" id="cam-pill" data-ok="false">Camera off</div>
+        <div class="pill" id="compass-pill" data-ok="false">Compass off</div>
         <div class="pill" id="algo-pill" data-ok="false">Algorithm off</div>
       </div>
 
       <div class="row actions">
         <button type="button" id="btn-ble" class="primary">Connect car</button>
         <button type="button" id="btn-cam">Start camera</button>
+        <button type="button" id="btn-compass">Enable compass</button>
         <button type="button" id="btn-algo" class="accent" disabled>Start nav loop</button>
         <button type="button" id="btn-stop">Emergency stop</button>
       </div>
@@ -44,7 +46,7 @@
         <summary>Phase 1 switches</summary>
         <label class="check">
           <input type="checkbox" id="tts-enabled" checked />
-          Speak debug status
+          Speak every move (angles, learning, drive)
         </label>
         <label class="check">
           <input type="checkbox" id="dry-run" checked />

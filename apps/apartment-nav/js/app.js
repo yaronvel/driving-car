@@ -1,10 +1,13 @@
 import { CarBle } from "./ble.js";
 import { DebugTts } from "./tts.js";
 import { CameraPreview } from "./camera.js";
+import { Compass } from "./compass.js";
+import { TurnController } from "./turnController.js";
 import { decideNavigation, estimateFreeSpace } from "./perception.js";
 
 const ble = new CarBle();
 const tts = new DebugTts();
+const compass = new Compass();
 const camera = new CameraPreview(
   document.getElementById("camera"),
   document.getElementById("overlay")
@@ -13,9 +16,11 @@ const camera = new CameraPreview(
 const els = {
   blePill: document.getElementById("ble-pill"),
   camPill: document.getElementById("cam-pill"),
+  compassPill: document.getElementById("compass-pill"),
   algoPill: document.getElementById("algo-pill"),
   btnBle: document.getElementById("btn-ble"),
   btnCam: document.getElementById("btn-cam"),
+  btnCompass: document.getElementById("btn-compass"),
   btnAlgo: document.getElementById("btn-algo"),
   btnStop: document.getElementById("btn-stop"),
   hudState: document.getElementById("hud-state"),
@@ -27,16 +32,29 @@ const els = {
   invertSteer: document.getElementById("invert-steer"),
   loopMs: document.getElementById("loop-ms"),
   loopMsOut: document.getElementById("loop-ms-out"),
+  appVersion: document.getElementById("app-version"),
 };
 
 let navRunning = false;
+let navBusy = false;
 let lastCommand = "S";
-let lastDecisionSpeak = "";
-let lastDecisionAt = 0;
+let lastForwardSpeakAt = 0;
+let lastScanSpeakAt = 0;
+
+const turnController = new TurnController({
+  compass,
+  sendDrive: (cmd, turn) => sendDrive(cmd, turn),
+  stopDrive: () => sendDrive("S", 0),
+  speak: (text) => tts.speak(text, { gapMs: 200 }),
+  log,
+  isDryRun: () => els.dryRun.checked,
+  isAlive: () => navRunning && ble.connected,
+  invertSteer: () => els.invertSteer.checked,
+});
 
 function log(msg) {
   const line = `${new Date().toLocaleTimeString()}  ${msg}`;
-  els.log.textContent = `${line}\n${els.log.textContent}`.slice(0, 5000);
+  els.log.textContent = `${line}\n${els.log.textContent}`.slice(0, 6000);
 }
 
 function setHud(state, detail) {
@@ -49,8 +67,25 @@ function setPill(el, ok, text) {
   el.textContent = text;
 }
 
+function updateCompassPill() {
+  if (!compass.enabled) {
+    setPill(els.compassPill, false, "Compass off");
+    return;
+  }
+  if (!Number.isFinite(compass.heading)) {
+    setPill(els.compassPill, false, "Compass…");
+    return;
+  }
+  const acc =
+    Number.isFinite(compass.accuracy) && compass.accuracy >= 0
+      ? ` ±${Math.round(compass.accuracy)}°`
+      : "";
+  setPill(els.compassPill, true, `Hdg ${Math.round(compass.heading)}°${acc}`);
+}
+
 function updateButtons() {
-  els.btnAlgo.disabled = !(ble.connected && camera.ready) || navRunning;
+  els.btnAlgo.disabled =
+    !(ble.connected && camera.ready && compass.ready) || navRunning || navBusy;
 }
 
 function syncLoopSlider() {
@@ -89,17 +124,6 @@ async function sendDrive(cmd, turn = 0) {
   return payload;
 }
 
-function speakDecision(decision, payload) {
-  const sentence = `${decision.speak}. payload ${payload}`;
-  const now = performance.now();
-  const changed = sentence !== lastDecisionSpeak;
-  if (changed || now - lastDecisionAt > 1500) {
-    tts.speak(sentence, { gapMs: 500 });
-    lastDecisionSpeak = sentence;
-    lastDecisionAt = now;
-  }
-}
-
 function buildDecision(sample) {
   const metrics = estimateFreeSpace(sample);
   const decision = decideNavigation(metrics);
@@ -107,24 +131,99 @@ function buildDecision(sample) {
 }
 
 async function tickNavLoop(sample) {
-  if (!navRunning) return;
-  const { metrics, decision } = buildDecision(sample);
-  const payload = await sendDrive(decision.cmd, decision.turn);
-  setHud(
-    decision.state,
-    `${decision.detail} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)}`
-  );
-  camera.drawPhase1Overlay(metrics, decision);
-  if (payload) speakDecision(decision, payload);
+  if (!navRunning || navBusy) return;
+  navBusy = true;
+  updateButtons();
+  try {
+    const now = performance.now();
+    if (now - lastScanSpeakAt > 7000) {
+      tts.speak("scanning free space left, center, and right");
+      lastScanSpeakAt = now;
+    }
+    const { metrics, decision } = buildDecision(sample);
+    setHud(
+      decision.state,
+      `${decision.detail} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)} | hdg ${
+        Number.isFinite(compass.heading) ? Math.round(compass.heading) : "?"
+      }°`
+    );
+    camera.drawPhase1Overlay(metrics, decision);
+
+    if (decision.cmd === "L" || decision.cmd === "R") {
+      tts.speak(decision.speak);
+      const target = TurnController.clampTarget(decision.targetDegrees || 5);
+      setHud(decision.state, `compass turn ${decision.cmd} ${target}°`);
+      try {
+        const result = await turnController.execute(decision.cmd, target);
+        setHud(
+          "turn-done",
+          `wanted ${result.target}° got ${result.actual.toFixed(1)}° | hdg ${Math.round(result.endHeading)}°`
+        );
+      } catch (err) {
+        log(`Turn error: ${err.message}`);
+        tts.speak(`turn failed, ${err.message}`, { force: true });
+        await sendDrive("S", 0);
+      }
+      // Brief pause so the next perception sample is after the turn settled.
+      await new Promise((r) => setTimeout(r, 350));
+      return;
+    }
+
+    if (decision.cmd === "F") {
+      if (now - lastForwardSpeakAt > 2500) {
+        tts.speak(decision.speak);
+        lastForwardSpeakAt = now;
+      }
+      const payload = await sendDrive("F", 0);
+      log(`FWD ${payload}`);
+      return;
+    }
+
+    await sendDrive("S", 0);
+    tts.speak("stopping");
+  } finally {
+    navBusy = false;
+    updateButtons();
+  }
+}
+
+async function enableCompass() {
+  try {
+    setHud("compass", "requesting permission");
+    tts.speak("requesting compass permission", { force: true });
+    await compass.requestPermission();
+    updateCompassPill();
+    els.btnCompass.textContent = "Re-enable compass";
+    log(`Compass ready, heading ${compass.heading?.toFixed(1)}°`);
+    tts.speak(
+      `compass ready, heading ${Math.round(compass.heading)} degrees`,
+      { force: true }
+    );
+    setHud("compass", `heading ${Math.round(compass.heading)}°`);
+  } catch (err) {
+    updateCompassPill();
+    setHud("error", `compass failed: ${err.message}`);
+    log(`Compass error: ${err.message}`);
+    tts.speak(`compass failed, ${err.message}`, { force: true });
+  }
+  updateButtons();
 }
 
 async function startNavLoop() {
   if (!ble.connected || !camera.ready) return;
+  if (!compass.ready) {
+    tts.speak("enable the compass first", { force: true });
+    setHud("need-compass", "enable compass before navigation");
+    return;
+  }
   navRunning = true;
   setPill(els.algoPill, true, "Algorithm on");
-  setHud("phase1-loop", "camera navigation started");
-  log("Navigation loop started (Phase 1)");
-  tts.speak("phase one navigation started", { force: true });
+  setHud("phase1-loop", "compass-guided navigation started");
+  log("Navigation loop started (compass turns 3–7°)");
+  tts.speak(
+    "navigation started. turns use the compass for three to seven degrees, and I will learn as I go",
+    { force: true }
+  );
   camera.startLoop();
   updateButtons();
 }
@@ -141,6 +240,7 @@ async function stopNavLoop(reason = "stopped") {
   } catch {
     // ignore
   }
+  tts.speak(`navigation ${reason}`, { force: true });
   updateButtons();
 }
 
@@ -150,7 +250,7 @@ async function startCamera() {
     setPill(els.camPill, true, "Camera on");
     els.btnCam.textContent = "Restart camera";
     camera.setIntervalMs(Number(els.loopMs.value));
-    setHud("camera", "running; ready for phase one navigation");
+    setHud("camera", "running; enable compass then start nav");
     log("Camera started");
     tts.speak("camera ready", { force: true });
   } catch (err) {
@@ -216,13 +316,19 @@ ble.onConnectionChange = (ok) => {
   updateButtons();
 };
 
+compass.onReading(() => {
+  updateCompassPill();
+  updateButtons();
+});
+
 camera.onTick = ({ sample }) => {
-  if (!navRunning) return;
+  if (!navRunning || navBusy) return;
   void tickNavLoop(sample);
 };
 
 els.btnBle.addEventListener("click", () => void toggleBle());
 els.btnCam.addEventListener("click", () => void startCamera());
+els.btnCompass.addEventListener("click", () => void enableCompass());
 els.btnAlgo.addEventListener("click", () => void startNavLoop());
 els.btnStop.addEventListener("click", () => void emergencyStop());
 els.ttsEnabled.addEventListener("change", () => tts.setEnabled(els.ttsEnabled.checked));
@@ -233,9 +339,11 @@ els.loopMs.addEventListener("input", () => {
 
 window.addEventListener("pagehide", () => {
   void ble.stop();
+  compass.stop();
 });
 
 syncLoopSlider();
 tts.setEnabled(els.ttsEnabled.checked);
-setHud("idle", "connect BLE and start camera");
-log("Phase 1 ready. Camera decisions drive only forward/left/right/stop.");
+updateCompassPill();
+setHud("idle", "connect BLE, camera, and compass");
+log("Phase 1 ready. Compass-guided turns target 3–7° with on-the-fly learning.");

@@ -77,54 +77,63 @@ export function estimateFreeSpace(sample) {
  * - Commands only S/F/L/R (never B)
  * - Forward by default when center is clear
  * - Turn toward more open side when blocked/asymmetric
+ * - Turns request a small compass target (3–7°) instead of continuous spin
  */
 export function decideNavigation(metrics) {
   const diff = metrics.leftClear - metrics.rightClear;
   const absDiff = Math.abs(diff);
 
   if (metrics.centerClear < 0.33) {
+    // Stronger block → slightly larger correction (still within 3–7°).
+    const targetDegrees = metrics.centerClear < 0.2 ? 7 : 5;
     if (metrics.leftClear > metrics.rightClear) {
       return {
         cmd: "L",
         turn: 0,
+        targetDegrees,
         state: "turn-left-blocked",
-        detail: "front blocked, left clearer",
-        speak: "front blocked, turning left",
+        detail: `front blocked, left clearer (~${targetDegrees}°)`,
+        speak: `front blocked, planning left turn of ${targetDegrees} degrees`,
       };
     }
     return {
       cmd: "R",
       turn: 0,
+      targetDegrees,
       state: "turn-right-blocked",
-      detail: "front blocked, right clearer",
-      speak: "front blocked, turning right",
+      detail: `front blocked, right clearer (~${targetDegrees}°)`,
+      speak: `front blocked, planning right turn of ${targetDegrees} degrees`,
     };
   }
 
   if (absDiff > 0.16) {
+    const targetDegrees = absDiff > 0.28 ? 5 : 3;
     if (diff > 0) {
       return {
         cmd: "L",
         turn: 0,
+        targetDegrees,
         state: "left-corridor",
-        detail: "more space left",
-        speak: "more space left, turning left",
+        detail: `more space left (~${targetDegrees}°)`,
+        speak: `more space left, planning left turn of ${targetDegrees} degrees`,
       };
     }
     return {
       cmd: "R",
       turn: 0,
+      targetDegrees,
       state: "right-corridor",
-      detail: "more space right",
-      speak: "more space right, turning right",
+      detail: `more space right (~${targetDegrees}°)`,
+      speak: `more space right, planning right turn of ${targetDegrees} degrees`,
     };
   }
 
   return {
     cmd: "F",
     turn: 0,
+    targetDegrees: 0,
     state: "forward",
     detail: "center is clear",
-    speak: "moving forward",
+    speak: "path looks clear, moving forward",
   };
 }
