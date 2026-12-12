@@ -49,7 +49,20 @@ export class CarBle {
     if (!this.characteristic) throw new Error("Not connected to car");
     const t = Math.max(-100, Math.min(100, Math.round(turn)));
     const payload = cmd === "S" || cmd === "L" || cmd === "R" ? cmd : `${cmd}:${t}`;
-    await this.characteristic.writeValueWithoutResponse(encoder.encode(payload));
+    const bytes = encoder.encode(payload);
+    const props = this.characteristic.properties || {};
+    // Prefer write-with-response so iPhone/Bluefy works; Android supports both.
+    if (props.write) {
+      await this.characteristic.writeValue(bytes);
+    } else if (props.writeWithoutResponse) {
+      await this.characteristic.writeValueWithoutResponse(bytes);
+    } else {
+      try {
+        await this.characteristic.writeValue(bytes);
+      } catch {
+        await this.characteristic.writeValueWithoutResponse(bytes);
+      }
+    }
     return payload;
   }
 

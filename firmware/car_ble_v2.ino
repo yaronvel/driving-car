@@ -134,8 +134,12 @@ void setup() {
   BLE.begin("Yaron-BLE");
   BLEServer server = BLE.createServer();
   BLEService svc = server.createService(serviceId);
+  // Allow both write types so Android (often without-response) and iPhone
+  // (stricter, with-response) can control the car.
   BLECharacteristic cmd = svc.createCharacteristic(
-      commandId, BLEProperty::Write, BLEPermission::WriteOpen);
+      commandId,
+      BLEProperty::Write | BLEProperty::WriteWithoutResponse,
+      BLEPermission::WriteOpen);
   cmd.onWrite([](BLECharacteristic &ch, const BLEConnInfo &) {
     size_t length = 0;
     const uint8_t *data = ch.getValue(&length);
