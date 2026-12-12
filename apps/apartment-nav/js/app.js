@@ -140,18 +140,19 @@ async function tickNavLoop(sample) {
   updateButtons();
   try {
     const now = performance.now();
-    await tts.speakWait("checking if the road ahead is clear", {
-      important: true,
-      gapMs: 2500,
-    });
-    if (now - lastScanSpeakAt > 8000) {
-      await tts.speakWait("scanning free space left, center, and right", {
-        important: true,
-      });
-      lastScanSpeakAt = now;
-    }
     const { metrics, decision } = buildDecision(sample);
     const clearPct = Math.round(metrics.centerClear * 100);
+    await tts.speakWait(
+      `checking road ahead. center clear ${clearPct} percent`,
+      { important: true, gapMs: 2200 }
+    );
+    if (now - lastScanSpeakAt > 9000) {
+      await tts.speakWait(
+        `left ${Math.round(metrics.leftClear * 100)}, center ${clearPct}, right ${Math.round(metrics.rightClear * 100)}`,
+        { important: true }
+      );
+      lastScanSpeakAt = now;
+    }
     setHud(
       decision.state,
       `${decision.detail} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)} | hdg ${
@@ -175,7 +176,7 @@ async function tickNavLoop(sample) {
         );
       } catch (err) {
         log(`Turn error: ${err.message}`);
-        await tts.speakWait(`turn failed, ${err.message}`, { force: true });
+        await tts.speakWait(`turn failed, ${err.message}`, { important: true });
         await sendDrive("S", 0);
       }
       // Brief pause so the next perception sample is after the turn settled.
@@ -207,22 +208,23 @@ async function tickNavLoop(sample) {
 
 async function enableCompass() {
   try {
+    tts.unlock();
     setHud("compass", "requesting permission");
-    tts.speak("requesting compass permission", { force: true });
+    await tts.speakWait("requesting compass permission", { important: true });
     await compass.requestPermission();
     updateCompassPill();
     els.btnCompass.textContent = "Re-enable compass";
     log(`Compass ready, heading ${compass.heading?.toFixed(1)}°`);
-    tts.speak(
+    await tts.speakWait(
       `compass ready, heading ${Math.round(compass.heading)} degrees`,
-      { force: true }
+      { important: true }
     );
     setHud("compass", `heading ${Math.round(compass.heading)}°`);
   } catch (err) {
     updateCompassPill();
     setHud("error", `compass failed: ${err.message}`);
     log(`Compass error: ${err.message}`);
-    tts.speak(`compass failed, ${err.message}`, { force: true });
+    await tts.speakWait(`compass failed, ${err.message}`, { important: true });
   }
   updateButtons();
 }
@@ -230,17 +232,22 @@ async function enableCompass() {
 async function startNavLoop() {
   if (!ble.connected || !camera.ready) return;
   if (!compass.ready) {
-    tts.speak("enable the compass first", { force: true });
+    tts.unlock();
+    await tts.speakWait("enable the compass first", { important: true });
     setHud("need-compass", "enable compass before navigation");
     return;
   }
+  tts.unlock();
   navRunning = true;
   setPill(els.algoPill, true, "Algorithm on");
   setHud("phase1-loop", "compass-guided navigation started");
   log("Navigation loop started (compass turns 12–25°)");
-  tts.speak(
-    "navigation started. turns use the compass for twelve to twenty five degrees, forward is slow, and I will learn as I go",
-    { force: true }
+  log(
+    "Clear check: lower image band (~near floor in view), center third. Not a meter distance — dark/edge pixels count as blocked; forward if centerClear ≥ 0.33."
+  );
+  await tts.speakWait(
+    "navigation started. turns twelve to twenty five degrees. forward is slow. I will keep talking.",
+    { important: true }
   );
   camera.startLoop();
   updateButtons();
@@ -344,11 +351,20 @@ camera.onTick = ({ sample }) => {
   void tickNavLoop(sample);
 };
 
-els.btnBle.addEventListener("click", () => void toggleBle());
-els.btnCam.addEventListener("click", () => void startCamera());
+els.btnBle.addEventListener("click", () => {
+  tts.unlock();
+  void toggleBle();
+});
+els.btnCam.addEventListener("click", () => {
+  tts.unlock();
+  void startCamera();
+});
 els.btnCompass.addEventListener("click", () => void enableCompass());
 els.btnAlgo.addEventListener("click", () => void startNavLoop());
-els.btnStop.addEventListener("click", () => void emergencyStop());
+els.btnStop.addEventListener("click", () => {
+  tts.unlock();
+  void emergencyStop();
+});
 els.ttsEnabled.addEventListener("change", () => tts.setEnabled(els.ttsEnabled.checked));
 els.loopMs.addEventListener("input", () => {
   syncLoopSlider();

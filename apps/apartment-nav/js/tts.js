@@ -1,51 +1,59 @@
+/**
+ * Queued TTS tuned for iPhone / Bluefy.
+ * Avoid pause/resume watchdogs on iOS — they often permanently silence speech.
+ */
+
+function isAppleMobile() {
+  const ua = navigator.userAgent || "";
+  return /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
 export class DebugTts {
   constructor() {
     this.enabled = true;
     this.lastText = "";
     this.lastAt = 0;
-    this.minGapMs = 300;
+    this.minGapMs = 400;
     this.queue = [];
     this.draining = false;
-    this._resumeTimer = 0;
-    this._startResumeWatchdog();
-  }
-
-  _startResumeWatchdog() {
-    // iOS / Bluefy often pauses speechSynthesis mid-utterance until resume().
-    if (!("speechSynthesis" in window)) return;
-    clearInterval(this._resumeTimer);
-    this._resumeTimer = setInterval(() => {
-      if (!this.enabled) return;
-      try {
-        if (speechSynthesis.speaking || speechSynthesis.pending) {
-          speechSynthesis.resume();
-        }
-      } catch {
-        // ignore
-      }
-      if (!this.draining && this.queue.length) this._drain();
-    }, 4000);
+    this.generation = 0;
+    this.apple = isAppleMobile();
+    this.unlocked = false;
+    this._stuckTimer = 0;
   }
 
   setEnabled(on) {
     this.enabled = Boolean(on);
     if (!this.enabled && "speechSynthesis" in window) {
-      this.queue.forEach((item) => item.resolve?.());
-      this.queue = [];
-      speechSynthesis.cancel();
+      this._clearQueue();
+      try {
+        speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
       this.draining = false;
     }
   }
 
-  /** Fire-and-forget (still queued). */
+  /** Call from a user-gesture handler so iOS allows later speech. */
+  unlock() {
+    if (!("speechSynthesis" in window)) return;
+    try {
+      speechSynthesis.getVoices();
+      const warm = new SpeechSynthesisUtterance(" ");
+      warm.volume = 0.01;
+      warm.rate = 1.2;
+      speechSynthesis.speak(warm);
+      this.unlocked = true;
+    } catch {
+      // ignore
+    }
+  }
+
   speak(text, opts = {}) {
     void this.speakWait(text, opts);
   }
 
-  /**
-   * Queue speech and resolve when that utterance finishes (or is skipped/disabled).
-   * Use during turns so narration cannot fall behind motors and get dropped.
-   */
   speakWait(text, opts = {}) {
     if (!this.enabled || !text || !("speechSynthesis" in window)) {
       return Promise.resolve();
@@ -54,16 +62,29 @@ export class DebugTts {
     if (!normalized) return Promise.resolve();
 
     if (opts.force) {
-      this.queue.forEach((item) => item.resolve?.());
-      this.queue = [];
-      if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+      this._clearQueue();
+      this.generation += 1;
+      try {
+        speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
       this.draining = false;
     } else {
       const now = performance.now();
+      const gap = opts.gapMs ?? this.minGapMs;
       if (
         !opts.important &&
         normalized === this.lastText &&
-        now - this.lastAt < (opts.gapMs ?? this.minGapMs) * 2
+        now - this.lastAt < gap * 2
+      ) {
+        return Promise.resolve();
+      }
+      // Even important repeats: skip identical lines that just spoke.
+      if (
+        opts.important &&
+        normalized === this.lastText &&
+        now - this.lastAt < Math.max(gap, 1800)
       ) {
         return Promise.resolve();
       }
@@ -72,16 +93,24 @@ export class DebugTts {
     this.lastText = normalized;
     this.lastAt = performance.now();
 
+    // Keep lines short for iOS reliability.
+    const chunks = this._chunk(normalized);
+
     return new Promise((resolve) => {
-      this.queue.push({
-        text: normalized,
-        resolve,
+      const items = chunks.map((chunk, i) => ({
+        text: chunk,
+        resolve: i === chunks.length - 1 ? resolve : null,
         important: Boolean(opts.important || opts.force),
-      });
-      // Prefer keeping important lines if backlog grows.
-      while (this.queue.length > 12) {
+      }));
+      this.queue.push(...items);
+      while (this.queue.length > 16) {
         const dropAt = this.queue.findIndex((q) => !q.important);
-        if (dropAt < 0) break;
+        if (dropAt < 0) {
+          // Drop oldest non-final if all important.
+          const dropped = this.queue.shift();
+          dropped?.resolve?.();
+          break;
+        }
         const dropped = this.queue.splice(dropAt, 1)[0];
         dropped.resolve?.();
       }
@@ -89,41 +118,104 @@ export class DebugTts {
     });
   }
 
+  _chunk(text) {
+    if (text.length <= 90) return [text];
+    const parts = [];
+    let rest = text;
+    while (rest.length > 90) {
+      let cut = rest.lastIndexOf(" ", 90);
+      if (cut < 40) cut = 90;
+      parts.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) parts.push(rest);
+    return parts.filter(Boolean);
+  }
+
+  _clearQueue() {
+    for (const item of this.queue) item.resolve?.();
+    this.queue = [];
+  }
+
   _drain() {
     if (this.draining || !this.enabled) return;
     if (!this.queue.length) return;
+
+    // If the engine claims busy but is stuck, recover once.
     if (speechSynthesis.speaking || speechSynthesis.pending) {
-      try {
-        speechSynthesis.resume();
-      } catch {
-        // ignore
+      if (!this._stuckTimer) {
+        this._stuckTimer = setTimeout(() => {
+          this._stuckTimer = 0;
+          // Only cancel if we appear wedged with a non-empty queue.
+          if (
+            this.enabled &&
+            this.queue.length &&
+            (speechSynthesis.speaking || speechSynthesis.pending)
+          ) {
+            try {
+              speechSynthesis.cancel();
+            } catch {
+              // ignore
+            }
+            this.draining = false;
+            this._drain();
+          }
+        }, 16000);
       }
-      setTimeout(() => this._drain(), 150);
+      setTimeout(() => this._drain(), 200);
       return;
+    }
+
+    if (this._stuckTimer) {
+      clearTimeout(this._stuckTimer);
+      this._stuckTimer = 0;
     }
 
     this.draining = true;
     const next = this.queue.shift();
+    const gen = this.generation;
     const u = new SpeechSynthesisUtterance(next.text);
-    u.rate = 1.08;
+    u.rate = this.apple ? 1.0 : 1.05;
+    u.pitch = 1;
+    u.volume = 1;
+
     let settled = false;
-    const done = () => {
-      if (settled) return;
+    const finish = () => {
+      if (settled || gen !== this.generation) return;
       settled = true;
       this.draining = false;
       next.resolve?.();
-      if (this.queue.length) this._drain();
+      // Small gap helps iOS start the next utterance.
+      setTimeout(() => this._drain(), this.apple ? 120 : 40);
     };
-    u.onend = done;
-    u.onerror = done;
+
+    u.onend = finish;
+    u.onerror = finish;
+
     try {
+      // Do NOT pause/resume on iOS — that often kills speech permanently.
       speechSynthesis.speak(u);
-      speechSynthesis.resume();
     } catch {
-      done();
+      finish();
       return;
     }
-    // Safety: if iOS swallows onend, unblock the queue.
-    setTimeout(done, Math.min(12000, 800 + next.text.length * 80));
+
+    // If speak() silently no-ops (common after iOS backgrounding), retry once.
+    setTimeout(() => {
+      if (settled || gen !== this.generation) return;
+      if (!speechSynthesis.speaking && !speechSynthesis.pending) {
+        try {
+          speechSynthesis.speak(u);
+        } catch {
+          finish();
+        }
+      }
+    }, 400);
+
+    // Last-resort unblock — only after a generous window, and only if not speaking.
+    setTimeout(() => {
+      if (settled || gen !== this.generation) return;
+      if (!speechSynthesis.speaking) finish();
+    }, Math.max(10000, 1500 + next.text.length * 120));
   }
 }

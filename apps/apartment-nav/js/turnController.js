@@ -106,7 +106,7 @@ export class TurnController {
       await this.speakWait(`dry run, skipping motors. wanted ${target} degrees`, {
         important: true,
       });
-      await this.speakWait("saw", { important: true, force: true });
+      await this.speakWait("saw", { important: true });
       return {
         side,
         target,
@@ -196,7 +196,8 @@ export class TurnController {
     const finalDelta = sideClockwise ? finalClockWise : -finalClockWise;
 
     // User-requested completion marker, then the numbers.
-    await this.speakWait("saw", { important: true, force: true });
+    // Do not cancel/force here — cancel kills the iOS speech engine mid-session.
+    await this.speakWait("saw", { important: true });
     await this.speakWait(
       `turn complete. wanted ${target} degrees, compass shows ${finalDelta.toFixed(0)} degrees`,
       { important: true }
