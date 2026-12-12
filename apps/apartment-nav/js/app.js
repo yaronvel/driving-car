@@ -39,10 +39,12 @@ let navRunning = false;
 let navBusy = false;
 let lastCommand = "S";
 let lastForwardSpeakAt = 0;
-let lastScanSpeakAt = 0;
+/** Heading to hold while creeping forward (set after each deliberate turn). */
+let courseHeading = null;
 
 const FORWARD_PULSE_MS = 180;
 const FORWARD_PAUSE_MS = 420;
+const DRIFT_THRESHOLD_DEG = 7;
 
 const turnController = new TurnController({
   compass,
@@ -139,20 +141,13 @@ async function tickNavLoop(sample) {
   navBusy = true;
   updateButtons();
   try {
-    const now = performance.now();
     const { metrics, decision } = buildDecision(sample);
     const clearPct = Math.round(metrics.centerClear * 100);
-    await tts.speakWait(
-      `checking road ahead. center clear ${clearPct} percent`,
-      { important: true, gapMs: 2200 }
-    );
-    if (now - lastScanSpeakAt > 9000) {
-      await tts.speakWait(
-        `left ${Math.round(metrics.leftClear * 100)}, center ${clearPct}, right ${Math.round(metrics.rightClear * 100)}`,
-        { important: true }
-      );
-      lastScanSpeakAt = now;
-    }
+    const roadClear = decision.cmd === "F";
+    await tts.speakWait(roadClear ? "road clear" : "road blocked", {
+      important: true,
+      gapMs: 2000,
+    });
     setHud(
       decision.state,
       `${decision.detail} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)} | hdg ${
@@ -162,36 +157,65 @@ async function tickNavLoop(sample) {
     camera.drawPhase1Overlay(metrics, decision);
 
     if (decision.cmd === "L" || decision.cmd === "R") {
-      await tts.speakWait(
-        `road ahead only ${clearPct} percent clear. ${decision.speak}`,
-        { important: true }
-      );
+      await tts.speakWait(decision.speak, { important: true });
       const target = TurnController.clampTarget(decision.targetDegrees || 18);
-      setHud(decision.state, `compass turn ${decision.cmd} ${target}°`);
+      setHud(decision.state, `compass turn ${decision.cmd} ${target}° (band 12–30)`);
       try {
         const result = await turnController.execute(decision.cmd, target);
+        courseHeading = result.endHeading;
         setHud(
           "turn-done",
-          `wanted ${result.target}° got ${result.actual.toFixed(1)}° | hdg ${Math.round(result.endHeading)}°`
+          `aim ${result.target}° got ${result.actual.toFixed(1)}° ${result.inRange ? "OK" : "out"} | hold ${Math.round(courseHeading)}°`
         );
+        log(`Course hold set to ${courseHeading.toFixed(1)}° after turn`);
       } catch (err) {
         log(`Turn error: ${err.message}`);
         await tts.speakWait(`turn failed, ${err.message}`, { important: true });
         await sendDrive("S", 0);
       }
-      // Brief pause so the next perception sample is after the turn settled.
       await new Promise((r) => setTimeout(r, 350));
       return;
     }
 
     if (decision.cmd === "F") {
-      await tts.speakWait(
-        `road ahead is clear, about ${clearPct} percent. creeping forward slowly`,
-        { important: true }
-      );
-      lastForwardSpeakAt = performance.now();
+      // Lock course on first forward if we have never turned yet.
+      if (courseHeading == null && Number.isFinite(compass.heading)) {
+        courseHeading = compass.heading;
+        log(`Course hold initialized at ${courseHeading.toFixed(1)}°`);
+      }
+
+      if (courseHeading != null && compass.ready) {
+        const drift = Compass.delta(courseHeading, compass.heading);
+        if (Math.abs(drift) >= DRIFT_THRESHOLD_DEG) {
+          setHud("drift-fix", `drift ${drift.toFixed(0)}° from hold ${Math.round(courseHeading)}°`);
+          try {
+            const fix = await turnController.correctHeadingDrift(courseHeading, {
+              thresholdDeg: DRIFT_THRESHOLD_DEG,
+              maxNudgeDeg: 8,
+            });
+            if (fix?.endHeading != null) {
+              // Keep original course; do not adopt drifted heading as new hold.
+              setHud(
+                "drift-fixed",
+                `drift ${fix.cwDrift.toFixed(0)}° → ${fix.newDrift.toFixed(0)}° | hold ${Math.round(courseHeading)}°`
+              );
+            }
+          } catch (err) {
+            log(`Drift fix error: ${err.message}`);
+          }
+        }
+      }
+
+      if (performance.now() - lastForwardSpeakAt > 3500) {
+        await tts.speakWait("creeping forward", { important: true });
+        lastForwardSpeakAt = performance.now();
+      }
       const payload = await sendDrive("F", 0);
-      log(`FWD pulse ${payload} ${FORWARD_PULSE_MS}ms`);
+      log(
+        `FWD pulse ${payload} ${FORWARD_PULSE_MS}ms clear=${clearPct}% ` +
+          `hold=${courseHeading != null ? courseHeading.toFixed(0) : "?"} ` +
+          `hdg=${Number.isFinite(compass.heading) ? compass.heading.toFixed(0) : "?"}`
+      );
       await new Promise((r) => setTimeout(r, FORWARD_PULSE_MS));
       await sendDrive("S", 0);
       await new Promise((r) => setTimeout(r, FORWARD_PAUSE_MS));
@@ -241,12 +265,13 @@ async function startNavLoop() {
   navRunning = true;
   setPill(els.algoPill, true, "Algorithm on");
   setHud("phase1-loop", "compass-guided navigation started");
-  log("Navigation loop started (compass turns 12–25°)");
+  courseHeading = Number.isFinite(compass.heading) ? compass.heading : null;
+  log("Navigation loop started (compass turns band 12–30°, short undershoot pulses)");
   log(
-    "Clear check: lower image band (~near floor in view), center third. Not a meter distance — dark/edge pixels count as blocked; forward if centerClear ≥ 0.33."
+    "Clear check: lower image band, center third. Not meters — dark/edge pixels = blocked; forward if centerClear ≥ 0.33."
   );
   await tts.speakWait(
-    "navigation started. turns twelve to twenty five degrees. forward is slow. I will keep talking.",
+    "navigation started. turns twelve to thirty degrees with short pulses. I will fix forward drift.",
     { important: true }
   );
   camera.startLoop();
@@ -380,4 +405,4 @@ syncLoopSlider();
 tts.setEnabled(els.ttsEnabled.checked);
 updateCompassPill();
 setHud("idle", "connect BLE, camera, and compass");
-log("Phase 1 ready. Compass-guided turns target 12–25° with on-the-fly learning.");
+log("Phase 1 ready. Compass turns accept 12–30°; forward holds course after turns.");

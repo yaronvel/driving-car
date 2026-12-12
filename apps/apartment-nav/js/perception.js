@@ -38,7 +38,6 @@ function analyzeBand(imageData, width, height, xStart, xEnd, yStart, yEnd) {
   const obstacleRatio = obstacle / total;
   const edgeRatio = edgey / total;
   const brightRatio = bright / total;
-  // "clear" means likely drivable / less clutter.
   const clear = Math.max(0, Math.min(1, 1 - obstacleRatio * 0.75 - edgeRatio * 0.25));
   return { clear, obstacleRatio, edgeRatio, brightRatio };
 }
@@ -75,17 +74,16 @@ export function estimateFreeSpace(sample) {
 /**
  * Decision policy:
  * - Commands only S/F/L/R (never B)
- * - Forward by default when center is clear
+ * - Forward when center is clear
  * - Turn toward more open side when blocked/asymmetric
- * - Turns request a compass target (12–25°) instead of continuous spin
+ * - Turn aims land in the 12–30° compass band
  */
 export function decideNavigation(metrics) {
   const diff = metrics.leftClear - metrics.rightClear;
   const absDiff = Math.abs(diff);
 
   if (metrics.centerClear < 0.33) {
-    // Stronger block → larger correction (still within 12–25°).
-    const targetDegrees = metrics.centerClear < 0.2 ? 25 : 18;
+    const targetDegrees = metrics.centerClear < 0.2 ? 28 : 20;
     if (metrics.leftClear > metrics.rightClear) {
       return {
         cmd: "L",
@@ -93,7 +91,7 @@ export function decideNavigation(metrics) {
         targetDegrees,
         state: "turn-left-blocked",
         detail: `front blocked, left clearer (~${targetDegrees}°)`,
-        speak: `front blocked, planning left turn of ${targetDegrees} degrees`,
+        speak: "road blocked, turning left",
       };
     }
     return {
@@ -102,12 +100,12 @@ export function decideNavigation(metrics) {
       targetDegrees,
       state: "turn-right-blocked",
       detail: `front blocked, right clearer (~${targetDegrees}°)`,
-      speak: `front blocked, planning right turn of ${targetDegrees} degrees`,
+      speak: "road blocked, turning right",
     };
   }
 
   if (absDiff > 0.16) {
-    const targetDegrees = absDiff > 0.28 ? 18 : 12;
+    const targetDegrees = absDiff > 0.28 ? 22 : 14;
     if (diff > 0) {
       return {
         cmd: "L",
@@ -115,7 +113,7 @@ export function decideNavigation(metrics) {
         targetDegrees,
         state: "left-corridor",
         detail: `more space left (~${targetDegrees}°)`,
-        speak: `more space left, planning left turn of ${targetDegrees} degrees`,
+        speak: "road blocked, turning left",
       };
     }
     return {
@@ -124,7 +122,7 @@ export function decideNavigation(metrics) {
       targetDegrees,
       state: "right-corridor",
       detail: `more space right (~${targetDegrees}°)`,
-      speak: `more space right, planning right turn of ${targetDegrees} degrees`,
+      speak: "road blocked, turning right",
     };
   }
 
@@ -134,6 +132,6 @@ export function decideNavigation(metrics) {
     targetDegrees: 0,
     state: "forward",
     detail: "center is clear",
-    speak: "road ahead looks clear, creeping forward",
+    speak: "road clear",
   };
 }
