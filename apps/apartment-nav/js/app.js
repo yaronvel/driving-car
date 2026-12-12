@@ -41,11 +41,15 @@ let lastCommand = "S";
 let lastForwardSpeakAt = 0;
 let lastScanSpeakAt = 0;
 
+const FORWARD_PULSE_MS = 180;
+const FORWARD_PAUSE_MS = 420;
+
 const turnController = new TurnController({
   compass,
   sendDrive: (cmd, turn) => sendDrive(cmd, turn),
   stopDrive: () => sendDrive("S", 0),
-  speak: (text) => tts.speak(text, { gapMs: 200 }),
+  speak: (text, opts) => tts.speak(text, opts),
+  speakWait: (text, opts) => tts.speakWait(text, opts),
   log,
   isDryRun: () => els.dryRun.checked,
   isAlive: () => navRunning && ble.connected,
@@ -136,11 +140,18 @@ async function tickNavLoop(sample) {
   updateButtons();
   try {
     const now = performance.now();
-    if (now - lastScanSpeakAt > 7000) {
-      tts.speak("scanning free space left, center, and right");
+    await tts.speakWait("checking if the road ahead is clear", {
+      important: true,
+      gapMs: 2500,
+    });
+    if (now - lastScanSpeakAt > 8000) {
+      await tts.speakWait("scanning free space left, center, and right", {
+        important: true,
+      });
       lastScanSpeakAt = now;
     }
     const { metrics, decision } = buildDecision(sample);
+    const clearPct = Math.round(metrics.centerClear * 100);
     setHud(
       decision.state,
       `${decision.detail} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)} | hdg ${
@@ -150,8 +161,11 @@ async function tickNavLoop(sample) {
     camera.drawPhase1Overlay(metrics, decision);
 
     if (decision.cmd === "L" || decision.cmd === "R") {
-      tts.speak(decision.speak);
-      const target = TurnController.clampTarget(decision.targetDegrees || 5);
+      await tts.speakWait(
+        `road ahead only ${clearPct} percent clear. ${decision.speak}`,
+        { important: true }
+      );
+      const target = TurnController.clampTarget(decision.targetDegrees || 18);
       setHud(decision.state, `compass turn ${decision.cmd} ${target}°`);
       try {
         const result = await turnController.execute(decision.cmd, target);
@@ -161,7 +175,7 @@ async function tickNavLoop(sample) {
         );
       } catch (err) {
         log(`Turn error: ${err.message}`);
-        tts.speak(`turn failed, ${err.message}`, { force: true });
+        await tts.speakWait(`turn failed, ${err.message}`, { force: true });
         await sendDrive("S", 0);
       }
       // Brief pause so the next perception sample is after the turn settled.
@@ -170,17 +184,21 @@ async function tickNavLoop(sample) {
     }
 
     if (decision.cmd === "F") {
-      if (now - lastForwardSpeakAt > 2500) {
-        tts.speak(decision.speak);
-        lastForwardSpeakAt = now;
-      }
+      await tts.speakWait(
+        `road ahead is clear, about ${clearPct} percent. creeping forward slowly`,
+        { important: true }
+      );
+      lastForwardSpeakAt = performance.now();
       const payload = await sendDrive("F", 0);
-      log(`FWD ${payload}`);
+      log(`FWD pulse ${payload} ${FORWARD_PULSE_MS}ms`);
+      await new Promise((r) => setTimeout(r, FORWARD_PULSE_MS));
+      await sendDrive("S", 0);
+      await new Promise((r) => setTimeout(r, FORWARD_PAUSE_MS));
       return;
     }
 
     await sendDrive("S", 0);
-    tts.speak("stopping");
+    await tts.speakWait("stopping", { important: true });
   } finally {
     navBusy = false;
     updateButtons();
@@ -219,9 +237,9 @@ async function startNavLoop() {
   navRunning = true;
   setPill(els.algoPill, true, "Algorithm on");
   setHud("phase1-loop", "compass-guided navigation started");
-  log("Navigation loop started (compass turns 3–7°)");
+  log("Navigation loop started (compass turns 12–25°)");
   tts.speak(
-    "navigation started. turns use the compass for three to seven degrees, and I will learn as I go",
+    "navigation started. turns use the compass for twelve to twenty five degrees, forward is slow, and I will learn as I go",
     { force: true }
   );
   camera.startLoop();
@@ -346,4 +364,4 @@ syncLoopSlider();
 tts.setEnabled(els.ttsEnabled.checked);
 updateCompassPill();
 setHud("idle", "connect BLE, camera, and compass");
-log("Phase 1 ready. Compass-guided turns target 3–7° with on-the-fly learning.");
+log("Phase 1 ready. Compass-guided turns target 12–25° with on-the-fly learning.");

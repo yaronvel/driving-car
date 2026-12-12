@@ -1,12 +1,12 @@
 /**
  * Closed-loop L/R turns using phone compass.
- * Targets small headings (3–7°), corrects overshoot, learns ms/degree on the fly.
+ * Targets 12–25°, corrects overshoot, learns ms/degree on the fly.
  */
 
 const STORAGE_KEY = "apartment-nav-turn-learn-v1";
-const MIN_TARGET = 3;
-const MAX_TARGET = 7;
-const DEFAULT_TARGET = 5;
+const MIN_TARGET = 12;
+const MAX_TARGET = 25;
+const DEFAULT_TARGET = 18;
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -22,6 +22,7 @@ export class TurnController {
     sendDrive,
     stopDrive,
     speak,
+    speakWait,
     log,
     isDryRun,
     isAlive,
@@ -31,6 +32,10 @@ export class TurnController {
     this.sendDrive = sendDrive;
     this.stopDrive = stopDrive;
     this.speak = speak;
+    this.speakWait = speakWait || ((text, opts) => {
+      this.speak(text, opts);
+      return Promise.resolve();
+    });
     this.log = log;
     this.isDryRun = isDryRun;
     this.isAlive = isAlive;
@@ -73,7 +78,7 @@ export class TurnController {
 
   /**
    * @param {"L"|"R"} side logical turn (before invert-steer mapping inside sendDrive)
-   * @param {number} targetDeg desired absolute turn magnitude (clamped 3–7)
+   * @param {number} targetDeg desired absolute turn magnitude (clamped 12–25)
    */
   async execute(side, targetDeg) {
     const target = TurnController.clampTarget(targetDeg);
@@ -82,23 +87,26 @@ export class TurnController {
     }
 
     if (!this.compass.ready) {
-      this.speak(`cannot turn, compass not ready`);
+      await this.speakWait("cannot turn, compass not ready", { important: true });
       throw new Error("compass not ready");
     }
 
     const startHeading = await this.compass.getHeading();
-    this.speak(
+    await this.speakWait(
       `calculating ${side === "L" ? "left" : "right"} turn of ${target} degrees. ` +
-        `compass starts at ${Math.round(startHeading)} degrees. ` +
-        `learned rate ${Math.round(this.msPerDeg[side])} milliseconds per degree`
+        `heading ${Math.round(startHeading)}. ` +
+        `${Math.round(this.msPerDeg[side])} milliseconds per degree`,
+      { important: true }
     );
     this.log(
       `TURN start ${side} target=${target}° heading=${startHeading.toFixed(1)} ms/°=${this.msPerDeg[side].toFixed(1)}`
     );
 
     if (this.isDryRun()) {
-      this.speak(`dry run, skipping motors. wanted ${target} degrees`);
-      await sleep(400);
+      await this.speakWait(`dry run, skipping motors. wanted ${target} degrees`, {
+        important: true,
+      });
+      await this.speakWait("saw", { important: true, force: true });
       return {
         side,
         target,
@@ -112,11 +120,12 @@ export class TurnController {
     // Signed remaining: positive means still need more of `side`.
     let remaining = target;
     let totalActual = 0;
-    const maxPulses = 6;
+    const maxPulses = 8;
+    const doneEps = 1.5;
 
     for (let pulse = 0; pulse < maxPulses; pulse += 1) {
       if (!this.isAlive()) break;
-      if (Math.abs(remaining) < 0.9) break;
+      if (Math.abs(remaining) < doneEps) break;
 
       const dir = remaining > 0 ? side : side === "L" ? "R" : "L";
       const wantMag = Math.abs(remaining);
@@ -124,14 +133,15 @@ export class TurnController {
 
       // Conservative first pulse / corrections stay short so we do not overshoot hard.
       let pulseMs = wantMag * this.msPerDeg[dir];
-      if (pulse === 0) pulseMs *= 0.75;
-      if (correcting) pulseMs *= 0.7;
-      pulseMs = clamp(Math.round(pulseMs), 70, 420);
+      if (pulse === 0) pulseMs *= 0.7;
+      if (correcting) pulseMs *= 0.65;
+      pulseMs = clamp(Math.round(pulseMs), 80, 900);
 
-      this.speak(
+      await this.speakWait(
         correcting
-          ? `overshot, turning back ${dir === "L" ? "left" : "right"} for ${pulseMs} milliseconds`
-          : `turning ${dir === "L" ? "left" : "right"} for ${pulseMs} milliseconds, aiming for ${wantMag.toFixed(1)} degrees`
+          ? `overshot, turning back ${dir === "L" ? "left" : "right"}`
+          : `turning ${dir === "L" ? "left" : "right"}, ${Math.round(wantMag)} degrees to go`,
+        { important: true }
       );
 
       const before = await this.compass.getHeading();
@@ -139,7 +149,7 @@ export class TurnController {
       await sleep(pulseMs);
       await this.stopDrive();
       // Let motors and magnetometer settle.
-      await sleep(220);
+      await sleep(250);
       const after = await this.compass.getHeading();
 
       const clockWise = CompassDelta(before, after);
@@ -162,21 +172,19 @@ export class TurnController {
       totalActual += progress;
       remaining = target - totalActual;
 
-      this.speak(
-        `wanted ${target} degrees ${side === "L" ? "left" : "right"}, ` +
-          `compass moved ${progress.toFixed(1)} degrees this pulse, ` +
-          `total ${totalActual.toFixed(1)} degrees, ` +
-          `remaining ${remaining.toFixed(1)}. ` +
-          `learning ${Math.round(this.msPerDeg[dir])} milliseconds per degree for ${dir === "L" ? "left" : "right"}`
+      await this.speakWait(
+        `wanted ${target}, moved ${progress.toFixed(0)}, total ${totalActual.toFixed(0)}, remaining ${remaining.toFixed(0)}`,
+        { important: true }
       );
       this.log(
         `TURN pulse#${pulse + 1} ${dir} ${pulseMs}ms cwΔ=${clockWise.toFixed(1)} ` +
           `total=${totalActual.toFixed(1)} rem=${remaining.toFixed(1)} ms/° L=${this.msPerDeg.L.toFixed(1)} R=${this.msPerDeg.R.toFixed(1)}`
       );
 
-      // If we somehow spun the wrong way a lot, invert learning lightly next time.
       if (signedTowardDir < -1.5) {
-        this.speak(`compass moved the wrong way, check invert left right`);
+        await this.speakWait("compass moved the wrong way, check invert left right", {
+          important: true,
+        });
       }
     }
 
@@ -187,8 +195,11 @@ export class TurnController {
     const finalClockWise = CompassDelta(startHeading, endHeading);
     const finalDelta = sideClockwise ? finalClockWise : -finalClockWise;
 
-    this.speak(
-      `turn done. wanted ${target} degrees, compass shows ${finalDelta.toFixed(1)} degrees`
+    // User-requested completion marker, then the numbers.
+    await this.speakWait("saw", { important: true, force: true });
+    await this.speakWait(
+      `turn complete. wanted ${target} degrees, compass shows ${finalDelta.toFixed(0)} degrees`,
+      { important: true }
     );
     this.log(
       `TURN done ${side} wanted=${target}° actual=${finalDelta.toFixed(1)}° ` +

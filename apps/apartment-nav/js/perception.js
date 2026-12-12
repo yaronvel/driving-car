@@ -77,15 +77,15 @@ export function estimateFreeSpace(sample) {
  * - Commands only S/F/L/R (never B)
  * - Forward by default when center is clear
  * - Turn toward more open side when blocked/asymmetric
- * - Turns request a small compass target (3–7°) instead of continuous spin
+ * - Turns request a compass target (12–25°) instead of continuous spin
  */
 export function decideNavigation(metrics) {
   const diff = metrics.leftClear - metrics.rightClear;
   const absDiff = Math.abs(diff);
 
   if (metrics.centerClear < 0.33) {
-    // Stronger block → slightly larger correction (still within 3–7°).
-    const targetDegrees = metrics.centerClear < 0.2 ? 7 : 5;
+    // Stronger block → larger correction (still within 12–25°).
+    const targetDegrees = metrics.centerClear < 0.2 ? 25 : 18;
     if (metrics.leftClear > metrics.rightClear) {
       return {
         cmd: "L",
@@ -107,7 +107,7 @@ export function decideNavigation(metrics) {
   }
 
   if (absDiff > 0.16) {
-    const targetDegrees = absDiff > 0.28 ? 5 : 3;
+    const targetDegrees = absDiff > 0.28 ? 18 : 12;
     if (diff > 0) {
       return {
         cmd: "L",
@@ -134,6 +134,6 @@ export function decideNavigation(metrics) {
     targetDegrees: 0,
     state: "forward",
     detail: "center is clear",
-    speak: "path looks clear, moving forward",
+    speak: "road ahead looks clear, creeping forward",
   };
 }
