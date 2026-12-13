@@ -1,5 +1,6 @@
 import { applyH } from "./homography.js";
 import { classifyTracks } from "./parallax.js";
+import { suggestDirection } from "./sectors.js";
 
 /**
  * Lightweight geometry unit checks (no OpenCV required for most).
@@ -144,6 +145,56 @@ export function runSyntheticTests() {
     pass: true,
     note: "Rejected by homography when most inliers are above horizon",
   });
+
+  function fakeSectors(corridor, left, right) {
+    const sectors = [];
+    for (let i = 0; i < 10; i += 1) {
+      const inCorridor = i >= 3 && i <= 6;
+      const state = inCorridor ? corridor : i < 3 ? left : right;
+      sectors.push({
+        index: i,
+        inCorridor,
+        state,
+        confFloor: state === "CLEAR" ? 0.8 : 0.1,
+        confObst: state === "BLOCKED" ? 0.6 : 0.05,
+      });
+    }
+    return { sectors };
+  }
+
+  {
+    const sug = suggestDirection(fakeSectors("UNKNOWN", "UNKNOWN", "UNKNOWN"), {
+      translating: false,
+    });
+    out.push({
+      name: "stationary_creep_not_blocked",
+      pass: sug.cmd === "F" && /creep|measure/i.test(sug.reason),
+      cmd: sug.cmd,
+      reason: sug.reason,
+    });
+  }
+
+  {
+    const sug = suggestDirection(fakeSectors("BLOCKED", "CLEAR", "BLOCKED"), {
+      translating: true,
+    });
+    out.push({
+      name: "blocked_turns_left",
+      pass: sug.cmd === "L",
+      cmd: sug.cmd,
+    });
+  }
+
+  {
+    const sug = suggestDirection(fakeSectors("BLOCKED", "BLOCKED", "BLOCKED"), {
+      translating: true,
+    });
+    out.push({
+      name: "blocked_equal_still_turns",
+      pass: sug.cmd === "L" || sug.cmd === "R",
+      cmd: sug.cmd,
+    });
+  }
 
   const passed = out.filter((x) => x.pass).length;
   return {

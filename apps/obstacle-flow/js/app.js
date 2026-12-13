@@ -3,12 +3,12 @@ import { ShortTts } from "./tts.js?v=1.3.5";
 import { CameraSource } from "./camera.js?v=1.3.5";
 import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.5";
 import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.5";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.5";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.6";
 import { Navigator, NavState } from "./navigator.js?v=1.3.5";
 import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.5";
 import { PerfManager } from "./perf.js?v=1.3.5";
 import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.5";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.3.5";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.3.6";
 import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.5";
 import {
   DEFAULT_CALIB,
@@ -353,7 +353,7 @@ async function processFlowFrame(frame) {
       translating: translating && !turning,
     }
   );
-  const suggestion = suggestDirection(sectorRes);
+  const suggestion = suggestDirection(sectorRes, { translating: translating && !turning });
   const minTtc = sectorRes.sectors.reduce((m, s) => {
     if (s.ttc == null) return m;
     return m == null ? s.ttc : Math.min(m, s.ttc);

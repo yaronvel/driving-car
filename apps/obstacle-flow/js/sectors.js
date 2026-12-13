@@ -39,12 +39,12 @@ export function analyzeSectors(tracks, labels, Hconf, width, height, calib, opts
     let confFloor = total ? floor / total : 0;
     let confObst = total ? obst / total : 0;
 
-    if (!translating || Hconf < 0.35) {
+    if (total < 2 || Hconf < 0.35) {
       state = "UNKNOWN";
-    } else if (total < 2) {
-      state = "UNKNOWN"; // no features ≠ clear
     } else if (obst >= 2 || confObst >= 0.35 || (ttc != null && ttc < 1.2)) {
       state = "BLOCKED";
+    } else if (!translating) {
+      state = "UNKNOWN";
     } else if (floor >= 2 && confFloor >= 0.4 && confObst < 0.2) {
       state = "CLEAR";
     } else {
@@ -74,7 +74,8 @@ export function analyzeSectors(tracks, labels, Hconf, width, height, calib, opts
   return { sectors, centerCol, halfCorr };
 }
 
-export function suggestDirection(sectorResult) {
+export function suggestDirection(sectorResult, opts = {}) {
+  const translating = Boolean(opts.translating);
   const { sectors } = sectorResult;
   if (!sectors.length) return { cmd: "S", reason: "No sectors", side: "none" };
 
@@ -99,14 +100,28 @@ export function suggestDirection(sectorResult) {
     else if (s.index > mid + 0.1) rightScore += score(s);
   }
 
-  if (corridorBlocked || corridorUnknown) {
-    if (leftScore > rightScore + 0.5) {
-      return { cmd: "L", reason: "Obstacle — more open on the left", side: "left" };
-    }
+  if (corridorBlocked) {
     if (rightScore > leftScore + 0.5) {
       return { cmd: "R", reason: "Obstacle — more open on the right", side: "right" };
     }
-    return { cmd: "S", reason: "Obstacle / uncertain — stop", side: "none" };
+    return { cmd: "L", reason: "Obstacle — more open on the left", side: "left" };
+  }
+
+  if (corridorUnknown) {
+    if (!translating) {
+      return {
+        cmd: "F",
+        reason: "Stationary — creeping forward to measure obstacle distance",
+        side: "center",
+      };
+    }
+    if (leftScore > rightScore + 0.5) {
+      return { cmd: "L", reason: "Uncertain — more open on the left", side: "left" };
+    }
+    if (rightScore > leftScore + 0.5) {
+      return { cmd: "R", reason: "Uncertain — more open on the right", side: "right" };
+    }
+    return { cmd: "S", reason: "Uncertain while moving — stop", side: "none" };
   }
 
   return { cmd: "S", reason: "Vision unreliable", side: "none" };

@@ -85,7 +85,9 @@ function suggestionToDecision(suggestion, sectorRes, flowMag) {
 
   const speak =
     cmd === "F"
-      ? "road clear"
+      ? suggestion?.reason?.startsWith("Stationary")
+        ? "creeping to measure"
+        : "road clear"
       : cmd === "L"
         ? "road blocked, turning left"
         : cmd === "R"
@@ -158,19 +160,17 @@ export async function buildOpenCvDecision(sample) {
     calib,
     { sectors: 10, turning: false, translating }
   );
-  const suggestion = suggestDirection(sectorRes);
+  const suggestion = suggestDirection(sectorRes, { translating });
 
-  // Warm-up: little motion / weak H → stop rather than false CLEAR
+  // Weak floor model while moving: do not invent CLEAR. Keep L/R turns.
   let decision = suggestionToDecision(suggestion, sectorRes, flowMag);
-  if (!translating || Hconf < 0.3) {
+  if (Hconf < 0.3 && translating && suggestion.cmd === "F") {
     decision = {
       cmd: "S",
       turn: 0,
       targetDegrees: 0,
       state: "wait-vision",
-      detail: !translating
-        ? `waiting for motion (flow ${flowMag.toFixed(2)})`
-        : `waiting for floor model (Hconf ${Hconf.toFixed(2)})`,
+      detail: `waiting for floor model (Hconf ${Hconf.toFixed(2)})`,
       speak: "stopping",
     };
   }

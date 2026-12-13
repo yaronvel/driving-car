@@ -10,6 +10,7 @@ import {
   isOpenCvReady,
   isUsingLuminanceFallback,
 } from "./opencvPerception.js";
+import { runNavDebugTests } from "./navDebugTests.js";
 
 const ble = new CarBle();
 const tts = new DebugTts();
@@ -121,19 +122,23 @@ function mapCommandForHardware(cmd, turn) {
 }
 
 async function sendDrive(cmd, turn = 0) {
-  if (!ble.connected) return "";
+  if (!ble.connected) {
+    log(`BLE skip (not connected): would send ${cmd}`);
+    return "";
+  }
   const mapped = mapCommandForHardware(cmd, turn);
+  const payloadDry =
+    mapped.cmd === "S" || mapped.cmd === "L" || mapped.cmd === "R"
+      ? mapped.cmd
+      : `${mapped.cmd}:${mapped.turn}`;
   if (els.dryRun.checked) {
-    const payloadDry =
-      mapped.cmd === "S" || mapped.cmd === "L" || mapped.cmd === "R"
-        ? mapped.cmd
-        : `${mapped.cmd}:${mapped.turn}`;
-    log(`DRY-RUN BLE ${payloadDry}`);
+    log(`DRY-RUN BLE ${payloadDry} (logical ${cmd})`);
     lastCommand = payloadDry;
     return payloadDry;
   }
   const payload = await ble.send(mapped.cmd, mapped.turn);
   lastCommand = payload;
+  log(`BLE ${payload} (logical ${cmd})`);
   return payload;
 }
 
@@ -169,8 +174,12 @@ async function tickNavLoop(sample) {
   try {
     const { metrics, decision, source } = await buildDecision(sample);
     const clearPct = Math.round(metrics.centerClear * 100);
-    const roadClear = decision.cmd === "F";
-    await tts.speakWait(roadClear ? "road clear" : "road blocked", {
+    log(
+      `decision ${decision.cmd} | ${decision.state} | ${decision.detail} | ` +
+        `flow=${metrics.flowMag != null ? metrics.flowMag.toFixed(2) : "?"} ` +
+        `H=${metrics.Hconf != null ? metrics.Hconf.toFixed(2) : "?"}`
+    );
+    await tts.speakWait(decision.speak || (decision.cmd === "F" ? "road clear" : "stopping"), {
       important: true,
       gapMs: 2000,
     });
@@ -448,6 +457,18 @@ syncLoopSlider();
 tts.setEnabled(els.ttsEnabled.checked);
 updateCompassPill();
 updateCvPill();
-if (els.appVersion) els.appVersion.textContent = "v0.4.0";
+if (els.appVersion) els.appVersion.textContent = "v0.4.1";
 setHud("idle", "connect BLE, camera, and compass");
-log("Apartment nav v0.4.0 — OpenCV optical flow with luminance fallback. Compass turns 12–30°.");
+log("Apartment nav v0.4.1 — creep when parked; blocked always turns; BLE cmds logged.");
+
+const btnNavTests = document.getElementById("btn-nav-tests");
+if (btnNavTests) {
+  btnNavTests.addEventListener("click", () => {
+    const res = runNavDebugTests();
+    log(`Debug tests ${res.passed}/${res.total} ${res.ok ? "PASS" : "FAIL"}`);
+    for (const t of res.tests) {
+      log(`  ${t.pass ? "ok" : "FAIL"} ${t.name} cmd=${t.cmd ?? ""} ${t.reason || ""}`);
+    }
+    setHud(res.ok ? "tests-pass" : "tests-fail", `${res.passed}/${res.total} debug tests`);
+  });
+}
