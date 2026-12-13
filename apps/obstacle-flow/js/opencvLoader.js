@@ -21,9 +21,21 @@ const REQUIRED = [
   "Size",
   "TermCriteria",
   "COLOR_RGBA2GRAY",
-  "TERM_CRITERIA_EPS",
-  "TERM_CRITERIA_COUNT",
 ];
+
+/**
+ * Some OpenCV.js builds omit TERM_CRITERIA_* exports.
+ * OpenCV values: COUNT/ITER=1, EPS=2.
+ */
+export function termCriteriaType(cv) {
+  const count =
+    cv.TERM_CRITERIA_COUNT ??
+    cv.TERM_CRITERIA_ITER ??
+    cv.CV_TERMCRIT_ITER ??
+    1;
+  const eps = cv.TERM_CRITERIA_EPS ?? cv.CV_TERMCRIT_EPS ?? 2;
+  return count | eps;
+}
 
 let loadPromise = null;
 

@@ -1,4 +1,4 @@
-import { safeDelete } from "./opencvLoader.js";
+import { safeDelete, termCriteriaType } from "./opencvLoader.js";
 
 /**
  * Grid-distributed Shi-Tomasi + sparse LK optical flow with track IDs.
@@ -61,7 +61,7 @@ export class FlowTracker {
     const err = new cv.Mat();
     const win = new cv.Size(opts.lkWin || 15, opts.lkWin || 15);
     const criteria = new cv.TermCriteria(
-      cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT,
+      termCriteriaType(cv),
       opts.lkIters || 15,
       0.03
     );
