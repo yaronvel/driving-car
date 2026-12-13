@@ -1,6 +1,5 @@
 /**
  * Camera capture with pixel-level rotation/mirror (not CSS-only).
- * Prefers front (selfie) camera for the physical mount.
  */
 
 export class CameraSource {
@@ -25,25 +24,91 @@ export class CameraSource {
     return Boolean(this.stream && this.video.videoWidth);
   }
 
-  async start(facingMode) {
-    if (facingMode) this.facingMode = facingMode;
-    if (this.stream) {
-      // Restart if facing mode changed.
-      const track = this.stream.getVideoTracks()[0];
-      const settings = track?.getSettings?.() || {};
-      if (settings.facingMode === this.facingMode || !facingMode) return;
-      this.stop();
+  currentFacing() {
+    const track = this.stream?.getVideoTracks?.()[0];
+    return track?.getSettings?.()?.facingMode || this.facingMode;
+  }
+
+  /**
+   * Start or switch camera. Always restarts the stream when `facingMode` changes.
+   */
+  async start(facingMode, { forceRestart = false } = {}) {
+    const next = facingMode || this.facingMode || "environment";
+    const same =
+      this.stream &&
+      this.facingMode === next &&
+      !forceRestart &&
+      this.currentFacing() === next;
+    if (same) return;
+
+    this.facingMode = next;
+    this.stop();
+
+    // iOS/Bluefy: try exact facing first, then ideal, then deviceId enumeration.
+    const attempts = [
+      { facingMode: { exact: next } },
+      { facingMode: { ideal: next } },
+      await this._constraintsFromDevices(next),
+    ].filter(Boolean);
+
+    let lastErr = null;
+    for (const video of attempts) {
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            ...video,
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+        });
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
     }
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        facingMode: { ideal: this.facingMode },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      },
-    });
+    if (!this.stream) {
+      throw lastErr || new Error("לא ניתן לפתוח מצלמה");
+    }
+
     this.video.srcObject = this.stream;
     await this.video.play();
+  }
+
+  async _constraintsFromDevices(facing) {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter((d) => d.kind === "videoinput");
+      if (!cams.length) return null;
+      const wantBack = facing === "environment";
+      const match = cams.find((d) => {
+        const label = (d.label || "").toLowerCase();
+        if (wantBack) {
+          return (
+            label.includes("back") ||
+            label.includes("rear") ||
+            label.includes("environment") ||
+            label.includes("אחור")
+          );
+        }
+        return (
+          label.includes("front") ||
+          label.includes("user") ||
+          label.includes("face") ||
+          label.includes("selfie") ||
+          label.includes("קדמ")
+        );
+      });
+      // Heuristic: on many phones back cam is last / non-first.
+      const picked =
+        match ||
+        (wantBack ? cams[cams.length - 1] : cams[0]);
+      if (!picked?.deviceId) return null;
+      return { deviceId: { exact: picked.deviceId } };
+    } catch {
+      return null;
+    }
   }
 
   stop() {
@@ -71,13 +136,11 @@ export class CameraSource {
     const srcW = swap ? vh : vw;
     const srcH = swap ? vw : vh;
 
-    // Fit into processing budget preserving aspect.
     let dw = srcW;
     let dh = srcH;
     const scale = Math.min(maxW / dw, maxH / dh, 1);
     dw = Math.max(2, Math.round(dw * scale));
     dh = Math.max(2, Math.round(dh * scale));
-    // Prefer even sizes for OpenCV.
     dw -= dw % 2;
     dh -= dh % 2;
 

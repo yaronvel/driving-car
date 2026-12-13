@@ -607,9 +607,24 @@ els.handheldMode.addEventListener("change", () => {
   void enableHandheldMode(els.handheldMode.checked);
 });
 
-els.facingMode.addEventListener("change", () => {
-  params.facingMode = els.facingMode.value;
+els.facingMode.addEventListener("change", async () => {
+  tts.unlock();
+  params.facingMode = els.facingMode.value || "environment";
   saveJson(STORAGE_PARAMS, params);
+  log(`switching camera → ${params.facingMode}`);
+  try {
+    // Always restart stream so selfie ↔ rear actually changes on iOS/Bluefy.
+    await camera.start(params.facingMode, { forceRestart: true });
+    setPill(els.camPill, true, params.facingMode === "user" ? "סלפי" : "אחורית");
+    els.btnLoop.disabled = false;
+    speak(params.facingMode === "user" ? "סלפי" : "אחורית");
+    tracker?.reset();
+    floorH?.reset();
+  } catch (e) {
+    log(`camera switch failed: ${e.message}`);
+    speak("החלפת מצלמה נכשלה");
+    setPill(els.camPill, false, "מצלמה נכשלה");
+  }
 });
 
 els.btnCam.addEventListener("click", async () => {
