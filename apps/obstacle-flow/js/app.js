@@ -916,7 +916,7 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.1.8 — הודעת הצלחה אחרי קימפול; בזמן הקפאה אין עדכונים");
+log("Obstacle Flow v1.1.9 — תיקון זיהוי מוכנות OpenCV (בלי await thenable)");
 updateHandheldUi();
 setPill(els.cvPill, false, "OpenCV לא נטען");
 if (els.btnLoadCv) els.btnLoadCv.textContent = "טען OpenCV (כבד)";
