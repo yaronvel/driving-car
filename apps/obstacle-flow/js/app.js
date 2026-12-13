@@ -1,17 +1,17 @@
-import { CarBle } from "./ble.js?v=1.3.0";
-import { ShortTts } from "./tts.js?v=1.3.0";
-import { CameraSource } from "./camera.js?v=1.3.0";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.0";
-import { FlowTracker } from "./flowTracker.js?v=1.3.0";
-import { FloorHomography } from "./homography.js?v=1.3.0";
-import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.0";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.0";
-import { Navigator, NavState } from "./navigator.js?v=1.3.0";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.0";
-import { PerfManager } from "./perf.js?v=1.3.0";
-import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.0";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.3.0";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.0";
+import { CarBle } from "./ble.js?v=1.3.1";
+import { ShortTts } from "./tts.js?v=1.3.1";
+import { CameraSource } from "./camera.js?v=1.3.1";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.1";
+import { FlowTracker } from "./flowTracker.js?v=1.3.1";
+import { FloorHomography } from "./homography.js?v=1.3.1";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.1";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.1";
+import { Navigator, NavState } from "./navigator.js?v=1.3.1";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.1";
+import { PerfManager } from "./perf.js?v=1.3.1";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.1";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.3.1";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.1";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -19,7 +19,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js?v=1.3.0";
+} from "./config.js?v=1.3.1";
 import {
   horizonYRatio,
   floorRoi,
@@ -28,7 +28,7 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js?v=1.3.0";
+} from "./geometry.js?v=1.3.1";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -56,6 +56,7 @@ const els = {
   btnFloor: document.getElementById("btn-floor"),
   btnLoop: document.getElementById("btn-loop"),
   btnStop: document.getElementById("btn-stop"),
+  btnHardRefresh: document.getElementById("btn-hard-refresh"),
   motorsEnabled: document.getElementById("motors-enabled"),
   handheldMode: document.getElementById("handheld-mode"),
   facingMode: document.getElementById("facing-mode"),
@@ -745,6 +746,36 @@ els.btnLoop.addEventListener("click", async () => {
   } else await startLoop();
 });
 
+async function hardRefresh() {
+  tts.unlock();
+  log("Hard refresh: clearing SW + Cache Storage…");
+  speak("refresh");
+  try {
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+  } catch (e) {
+    log(`SW unregister: ${e.message}`);
+  }
+  try {
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch (e) {
+    log(`cache clear: ${e.message}`);
+  }
+  // Bypass HTTP cache with a fresh query string.
+  const url = new URL(location.href);
+  url.searchParams.set("_r", String(Date.now()));
+  location.replace(url.toString());
+}
+
+els.btnHardRefresh?.addEventListener("click", () => {
+  void hardRefresh();
+});
+
 els.btnStop.addEventListener("click", () => {
   tts.unlock();
   void emergency();
@@ -915,7 +946,7 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.3.0 — English UI");
+log("Obstacle Flow v1.3.1 — English UI");
 updateHandheldUi();
 setPill(els.cvPill, false, "OpenCV not loaded");
 if (els.btnLoadCv) els.btnLoadCv.textContent = "Load OpenCV (heavy)";
