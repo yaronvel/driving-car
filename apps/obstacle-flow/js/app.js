@@ -1,17 +1,17 @@
-import { CarBle } from "./ble.js?v=1.1.8";
-import { ShortTts } from "./tts.js?v=1.1.8";
-import { CameraSource } from "./camera.js?v=1.1.8";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.1.8";
-import { FlowTracker } from "./flowTracker.js?v=1.1.8";
-import { FloorHomography } from "./homography.js?v=1.1.8";
-import { classifyTracks, meanFlow } from "./parallax.js?v=1.1.8";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.1.8";
-import { Navigator, NavState } from "./navigator.js?v=1.1.8";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.1.8";
-import { PerfManager } from "./perf.js?v=1.1.8";
-import { runBenchmark, downloadJson } from "./benchmark.js?v=1.1.8";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.1.8";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.1.8";
+import { CarBle } from "./ble.js?v=1.1.9";
+import { ShortTts } from "./tts.js?v=1.1.9";
+import { CameraSource } from "./camera.js?v=1.1.9";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.1.9";
+import { FlowTracker } from "./flowTracker.js?v=1.1.9";
+import { FloorHomography } from "./homography.js?v=1.1.9";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.1.9";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.1.9";
+import { Navigator, NavState } from "./navigator.js?v=1.1.9";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.1.9";
+import { PerfManager } from "./perf.js?v=1.1.9";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.1.9";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.1.9";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.1.9";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -19,7 +19,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js?v=1.1.8";
+} from "./config.js?v=1.1.9";
 import {
   horizonYRatio,
   floorRoi,
@@ -28,7 +28,7 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js?v=1.1.8";
+} from "./geometry.js?v=1.1.9";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -521,9 +521,9 @@ async function ensureOpenCv() {
 
   showCvOverlay(
     "טוען OpenCV",
-    "חשוב: בזמן הקימפול המסך קפוא ולא יופיעו הודעות חדשות. כשזה נגמר תופיע הודעה 'OpenCV מוכן'. אם אחרי 2–3 דקות כלום — Bluefy כנראה נתקע."
+    "אמור להתעדכן כל ~2 שנ׳. כשזה נגמר תופיע 'OpenCV מוכן'. (הפעלת מצלמה היא פעולה נפרדת.)"
   );
-  speak("טוען — המסך יוקפא");
+  speak("טוען OpenCV");
 
   cvLoading = loadOpenCv((status) => {
     setPill(els.cvPill, false, status.slice(0, 28));

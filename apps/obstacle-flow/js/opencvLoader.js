@@ -1,8 +1,9 @@
 /**
- * Load OpenCV.js with a stable same-origin URL (vendor/opencv.js).
+ * Load OpenCV.js from a stable same-origin URL (vendor/opencv.js).
  *
- * During WASM compile the main thread is frozen — no UI updates can appear
- * until compile finishes. Callers should warn the user about that.
+ * techstark/opencv builds expose a Module with a broken `.then` that returns
+ * itself — `await cv` / `Promise.resolve(cv)` can hang forever even after
+ * WASM is ready. Always detect readiness via `cv.Mat` or onRuntimeInitialized.
  */
 
 export const OPENCV_LOCAL = new URL("../vendor/opencv.js", import.meta.url).href;
@@ -31,6 +32,12 @@ export function patchCvConstants(cv) {
     cv.COLOR_RGBA2GRAY = cv.COLOR_RGB2GRAY;
   }
   if (cv.COLOR_RGBA2GRAY == null) cv.COLOR_RGBA2GRAY = 11;
+  // Prevent accidental await hangs elsewhere.
+  try {
+    if (typeof cv.then === "function") delete cv.then;
+  } catch {
+    // ignore
+  }
   return cv;
 }
 
@@ -50,58 +57,31 @@ export function loadOpenCv(onStatus) {
       return { cv, fromCache: true, source: "memory" };
     }
 
-    onStatus?.(
-      "מתחיל טעינה — אחרי זה המסך יוקפא בלי הודעות חדשות עד סוף הקימפול"
-    );
-    await yieldToUi();
-
-    const scriptUrl = OPENCV_LOCAL;
-    onStatus?.("טוען קובץ OpenCV מקומי…");
+    onStatus?.("טוען קובץ OpenCV…");
     await yieldToUi();
 
     const t0 = performance.now();
-    let raw;
+    let cv;
     try {
-      raw = await injectAndWait(scriptUrl);
+      cv = await injectAndWait(OPENCV_LOCAL, onStatus);
     } catch (e) {
-      onStatus?.("גיבוי CDN…");
-      raw = await injectAndWait(OPENCV_CDN, false);
+      onStatus?.(`מקומי נכשל (${e.message}) — CDN…`);
+      cv = await injectAndWait(OPENCV_CDN, onStatus);
     }
 
-    const cv = patchCvConstants(await waitUntilReady(raw));
+    cv = patchCvConstants(cv);
     window.cv = cv;
     assertFns(cv);
     const sec = ((performance.now() - t0) / 1000).toFixed(1);
     onStatus?.(`OpenCV מוכן אחרי ${sec} שנ׳`);
-    void warmCache(scriptUrl);
-    return { cv, fromCache: false, source: "local", seconds: Number(sec) };
+    void warmCache(OPENCV_LOCAL);
+    return { cv, fromCache: false, source: "script", seconds: Number(sec) };
   })();
   return loadPromise;
 }
 
 function isCvReady(cv) {
   return Boolean(cv && typeof cv.Mat === "function");
-}
-
-async function waitUntilReady(cvCandidate) {
-  let cv = cvCandidate;
-  if (cv && typeof cv.then === "function") {
-    cv = await cv;
-  }
-  // Some builds resolve before Mat is attached — poll briefly.
-  const t0 = performance.now();
-  while (!isCvReady(cv) && performance.now() - t0 < 15000) {
-    if (isCvReady(window.cv)) {
-      cv = window.cv;
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  if (!isCvReady(cv) && isCvReady(window.cv)) cv = window.cv;
-  if (!isCvReady(cv)) {
-    throw new Error("OpenCV נטען אבל Mat לא מוכן");
-  }
-  return cv;
 }
 
 function assertFns(cv) {
@@ -128,23 +108,23 @@ async function warmCache(scriptUrl) {
 function yieldToUi() {
   return new Promise((resolve) => {
     requestAnimationFrame(() => {
-      requestAnimationFrame(() => setTimeout(resolve, 80));
+      requestAnimationFrame(() => setTimeout(resolve, 40));
     });
   });
 }
 
-function injectAndWait(scriptUrl, allowCdnFallback = true) {
+/**
+ * Wait until cv.Mat exists. Never `await cv` — Module.then is unsafe.
+ */
+function waitForMat(timeoutMs, onStatus) {
   return new Promise((resolve, reject) => {
+    const t0 = Date.now();
     let settled = false;
-    let poll;
-    let timer;
-    let heartbeat;
 
-    const done = (cv) => {
+    const finish = (cv) => {
       if (settled) return;
       settled = true;
       clearInterval(poll);
-      clearInterval(heartbeat);
       clearTimeout(timer);
       resolve(cv);
     };
@@ -152,70 +132,87 @@ function injectAndWait(scriptUrl, allowCdnFallback = true) {
       if (settled) return;
       settled = true;
       clearInterval(poll);
-      clearInterval(heartbeat);
       clearTimeout(timer);
       reject(err);
     };
 
-    // Keep a wall-clock mark; during freeze timers don't fire until unblocked.
-    const started = Date.now();
-    heartbeat = setInterval(() => {
-      // Only runs when main thread is not frozen.
-      const sec = Math.round((Date.now() - started) / 1000);
-      console.debug(`[opencv] waiting… ${sec}s cv=`, window.cv);
-    }, 2000);
+    const hookRuntime = (cv) => {
+      if (!cv || typeof cv !== "object") return;
+      try {
+        const prev = cv.onRuntimeInitialized;
+        cv.onRuntimeInitialized = function onReady() {
+          try {
+            prev?.call?.(cv);
+          } catch {
+            // ignore
+          }
+          if (isCvReady(cv)) finish(cv);
+          else if (isCvReady(window.cv)) finish(window.cv);
+        };
+      } catch {
+        // ignore
+      }
+    };
 
+    if (isCvReady(window.cv)) {
+      finish(window.cv);
+      return;
+    }
+    hookRuntime(window.cv);
+
+    const poll = setInterval(() => {
+      const cv = window.cv;
+      if (isCvReady(cv)) {
+        finish(cv);
+        return;
+      }
+      // Factory may assign a thenable Module before Mat appears.
+      if (cv && typeof cv === "object") hookRuntime(cv);
+
+      const sec = Math.round((Date.now() - t0) / 1000);
+      if (sec > 0 && sec % 2 === 0) {
+        onStatus?.(
+          cv
+            ? `מאתחל OpenCV… ${sec} שנ׳ (מחכה ל־Mat)`
+            : `ממתין לסקריפט… ${sec} שנ׳`
+        );
+      }
+    }, 100);
+
+    const timer = setTimeout(() => {
+      fail(
+        new Error(
+          "פסק זמן בטעינת OpenCV. נסה שוב או עבור לאלגוריתם 'צבע רצפה'."
+        )
+      );
+    }, timeoutMs);
+  });
+}
+
+function injectAndWait(scriptUrl, onStatus) {
+  return new Promise((resolve, reject) => {
+    // Already injected?
+    if (isCvReady(window.cv)) {
+      resolve(window.cv);
+      return;
+    }
+    if (document.querySelector(`script[data-opencv-src="${scriptUrl}"]`)) {
+      waitForMat(180000, onStatus).then(resolve).catch(reject);
+      return;
+    }
+
+    onStatus?.("מוריד/מריץ את קובץ OpenCV…");
     const s = document.createElement("script");
     s.async = true;
     s.src = scriptUrl;
+    s.dataset.opencvSrc = scriptUrl;
     s.onload = () => {
-      // Script evaluated. cv may be a Promise (techstark) or ready object.
-      void settleFromGlobal().then(done).catch(() => {
-        // keep polling
-      });
+      onStatus?.("הקובץ רץ — ממתין לאתחול WASM…");
+      // Do not await window.cv (broken thenable). Poll Mat instead.
+      waitForMat(180000, onStatus).then(resolve).catch(reject);
     };
-    s.onerror = () => {
-      if (allowCdnFallback && scriptUrl !== OPENCV_CDN) {
-        clearInterval(poll);
-        clearInterval(heartbeat);
-        clearTimeout(timer);
-        settled = false;
-        injectAndWait(OPENCV_CDN, false).then(resolve).catch(reject);
-        return;
-      }
-      fail(new Error("טעינת קובץ OpenCV נכשלה"));
-    };
+    s.onerror = () => reject(new Error("טעינת קובץ OpenCV נכשלה"));
     document.head.appendChild(s);
-
-    async function settleFromGlobal() {
-      let cv = window.cv;
-      if (!cv) throw new Error("no cv yet");
-      if (typeof cv.then === "function") {
-        cv = await cv;
-        window.cv = cv;
-      }
-      if (typeof cv === "function") {
-        // Emscripten factory style
-        cv = await cv();
-        window.cv = cv;
-      }
-      return waitUntilReady(cv);
-    }
-
-    poll = setInterval(() => {
-      void settleFromGlobal()
-        .then(done)
-        .catch(() => {});
-    }, 200);
-
-    // Fires only after main thread unfreezes; allow long first compile on iPhone X.
-    timer = setTimeout(() => {
-      fail(
-        new Error(
-          "פסק זמן אחרי ~3 דקות. נסה שוב, או עבור לאלגוריתם 'צבע רצפה'. אם Bluefy הורג את הלשונית — אין מספיק זיכרון."
-        )
-      );
-    }, 180000);
   });
 }
 
