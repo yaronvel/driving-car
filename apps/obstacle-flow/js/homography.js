@@ -43,7 +43,7 @@ export class FloorHomography {
     const pool = floorFirst.length >= 8 ? floorFirst : candidates;
     if (pool.length < 8) {
       this.confidence = 0;
-      this.reason = "מעט נקודות רצפה";
+      this.reason = "Few floor points";
       this.lastH = null;
       return { ok: false, H: null, inlierMask: [] };
     }
@@ -63,7 +63,7 @@ export class FloorHomography {
     const n = src.length / 2;
     if (n < 8) {
       this.confidence = 0;
-      this.reason = "מעט התאמות";
+      this.reason = "Few matches";
       return { ok: false, H: null, inlierMask: [] };
     }
 
@@ -79,7 +79,7 @@ export class FloorHomography {
       dstMat.delete();
       mask.delete();
       this.confidence = 0;
-      this.reason = "findHomography נכשל";
+      this.reason = "findHomography failed";
       return { ok: false, H: null, inlierMask: [] };
     }
 
@@ -89,7 +89,7 @@ export class FloorHomography {
       dstMat.delete();
       mask.delete();
       this.confidence = 0;
-      this.reason = "H ריק";
+      this.reason = "H empty";
       this.lastH = null;
       return { ok: false, H: null, inlierMask: [] };
     }
@@ -114,7 +114,7 @@ export class FloorHomography {
       dstMat.delete();
       mask.delete();
       this.confidence = 0;
-      this.reason = "H מנוון";
+      this.reason = "H degenerate";
       this.lastH = null;
       return { ok: false, H: null, inlierMask: [] };
     }
@@ -167,7 +167,7 @@ export class FloorHomography {
     const below = tracks.filter((tr, i) => inlierMask[i] && tr.y >= floorRoi.y0).length;
     if (below < 4 || (above > below * 2 && below < 8)) {
       this.confidence = 0;
-      this.reason = "דומיננטיות קיר / מעט רצפה";
+      this.reason = "Wall-dominant / little floor";
       this.lastH = null;
       return { ok: false, H: null, inlierMask };
     }
@@ -179,7 +179,7 @@ export class FloorHomography {
     conf += this.meanReproj < 2 ? 0.2 : this.meanReproj < 4 ? 0.1 : 0;
     this.confidence = Math.max(0, Math.min(1, conf));
     this.lastH = H;
-    this.reason = this.confidence >= 0.35 ? "תקין" : "ביטחון נמוך";
+    this.reason = this.confidence >= 0.35 ? "ok" : "Low confidence";
     return {
       ok: this.confidence >= 0.35,
       H,

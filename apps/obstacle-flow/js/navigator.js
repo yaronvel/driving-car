@@ -16,7 +16,7 @@ export const NavState = {
 export class Navigator {
   constructor() {
     this.state = NavState.STOPPED;
-    this.reason = "עצור";
+    this.reason = "stop";
     this.lastCmd = "S";
     this.lastSide = "none";
     this.turnCount = 0;
@@ -27,7 +27,7 @@ export class Navigator {
 
   reset() {
     this.state = NavState.STOPPED;
-    this.reason = "איפוס";
+    this.reason = "reset";
     this.lastCmd = "S";
     this.emergency = false;
   }
@@ -35,7 +35,7 @@ export class Navigator {
   emergencyStop(reason) {
     this.emergency = true;
     this.state = NavState.EMERGENCY_STOP;
-    this.reason = reason || "עצירת חירום";
+    this.reason = reason || "Emergency stop";
     this.lastCmd = "S";
     return { cmd: "S", state: this.state, reason: this.reason };
   }
@@ -43,20 +43,20 @@ export class Navigator {
   clearEmergency() {
     this.emergency = false;
     this.state = NavState.STOPPED;
-    this.reason = "מוכן";
+    this.reason = "ready";
   }
 
   startInit() {
     this.emergency = false;
     this.state = NavState.INITIALIZING;
-    this.reason = "אתחול רצפה — לך/הזז לאט קדימה";
+    this.reason = "Floor init — walk/move slowly forward";
     this.floorInitDone = false;
   }
 
   markFloorReady() {
     this.floorInitDone = true;
     this.state = NavState.WAIT_FOR_RELIABLE_VISION;
-    this.reason = "מודל רצפה מוכן — ממתין לתנועה";
+    this.reason = "Floor model ready — waiting for motion";
   }
 
   /**
@@ -78,14 +78,14 @@ export class Navigator {
       motorsEnabled,
     } = input;
 
-    if (stale) return this.emergencyStop("פריימים ישנים");
-    if (visionFailed) return this.emergencyStop("כשל ראייה");
+    if (stale) return this.emergencyStop("Stale frames");
+    if (visionFailed) return this.emergencyStop("Vision failure");
     if (minTtc != null && minTtc < 0.7) {
-      return this.emergencyStop(`התנגשות קרובה TTC=${minTtc.toFixed(1)}`);
+      return this.emergencyStop(`Near collision TTC=${minTtc.toFixed(1)}`);
     }
     if (!floorVisible) {
       this.state = NavState.WAIT_FOR_RELIABLE_VISION;
-      this.reason = "אין מספיק רצפה בתמונה - יש להטות את המצלמה כלפי מטה";
+      this.reason = "Not enough floor in view — tilt the camera down";
       this.lastCmd = "S";
       return { cmd: "S", state: this.state, reason: this.reason };
     }
@@ -101,15 +101,15 @@ export class Navigator {
     if (!this.floorInitDone || Hconf < 0.35 || !translating) {
       this.state = NavState.WAIT_FOR_RELIABLE_VISION;
       this.reason = !translating
-        ? "אין תנועה — זרימה אופטית לא קובעת"
-        : "ראייה לא אמינה";
+        ? "No motion — optical flow inconclusive"
+        : "Vision unreliable";
       this.lastCmd = "S";
       return { cmd: "S", state: this.state, reason: this.reason };
     }
 
     if (!motorsEnabled) {
       this.state = NavState.STOPPED;
-      this.reason = `דיבאג: ${suggestion?.reason || ""}`.trim();
+      this.reason = `debug: ${suggestion?.reason || ""}`.trim();
       this.lastCmd = "S";
       return { cmd: "S", state: this.state, reason: this.reason, suggested: suggestion?.cmd };
     }
@@ -121,7 +121,7 @@ export class Navigator {
     if ((cmd === "L" || cmd === "R") && now < this.hysteresisUntil) {
       if (this.lastSide && this.lastSide !== "none" && suggestion?.side !== this.lastSide) {
         cmd = "S";
-        this.reason = "היסטרזיס — מניעת נדנוד";
+        this.reason = "Hysteresis — anti-chatter";
         this.state = NavState.WAIT_FOR_RELIABLE_VISION;
         this.lastCmd = "S";
         return { cmd: "S", state: this.state, reason: this.reason };
@@ -146,7 +146,7 @@ export class Navigator {
       this.turnCount += 1;
     } else {
       this.state = NavState.WAIT_FOR_RELIABLE_VISION;
-      this.reason = suggestion?.reason || "עצירה";
+      this.reason = suggestion?.reason || "stop";
     }
 
     this.lastCmd = cmd;

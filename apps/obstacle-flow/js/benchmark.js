@@ -15,7 +15,7 @@ export async function runBenchmark(runFrameOnce, setConfig, onProgress) {
     const times = [];
     const tEnd = performance.now() + 30000;
     let frames = 0;
-    onProgress?.(`בנצ׳מרק ${cfg.name}…`);
+    onProgress?.(`Benchmark ${cfg.name}…`);
     while (performance.now() < tEnd) {
       const dt = await runFrameOnce();
       if (dt != null) {

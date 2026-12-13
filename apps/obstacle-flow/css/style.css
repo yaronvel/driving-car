@@ -22,7 +22,7 @@ html, body {
 body {
   padding: 0.6rem;
   padding-bottom: max(0.6rem, env(safe-area-inset-bottom));
-  direction: rtl;
+  direction: ltr;
 }
 
 .top { margin-bottom: 0.5rem; }

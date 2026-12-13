@@ -2,14 +2,15 @@
  * Load OpenCV.js (Android + iOS).
  *
  * Compile WASM in a Worker, then instantiate on the main thread via
- * Module.instantiateWasm. No CDN / no main-thread compile-from-bytes
- * (those freeze Android so timers stop at 0s).
+ * Module.instantiateWasm. Status callbacks always include a moving timer
+ * during download / compile / script load / Mat wait.
  */
 
 export const OPENCV_LOCAL = new URL("../vendor/opencv.js", import.meta.url).href;
 export const OPENCV_WASM = new URL("../vendor/opencv_js.wasm", import.meta.url).href;
 
 const WAIT_MS = 40000;
+const SCRIPT_LOAD_MS = 45000;
 
 const REQUIRED_FNS = [
   "Mat",
@@ -57,21 +58,21 @@ export function loadOpenCv(onStatus) {
       }
 
       const t0 = performance.now();
-      onStatus?.("OpenCV: מתחיל…");
-      onStatus?.("OpenCV: מוריד WASM…");
+      onStatus?.("OpenCV: starting…");
+      onStatus?.("OpenCV: downloading WASM…");
       const wasmBinary = await fetchWasm(OPENCV_WASM, onStatus);
 
-      onStatus?.("OpenCV: מקמפל ב־Worker…");
+      onStatus?.("OpenCV: compiling in Worker…");
       const compiled = await compileWasmInWorker(wasmBinary, onStatus);
 
-      onStatus?.("OpenCV: instantiate + טעינת JS…");
+      onStatus?.("OpenCV: loading JS + instantiate…");
       const cvRaw = await bootWithCompiledModule(compiled, onStatus);
       const cv = patchCvConstants(cvRaw);
       window.cv = cv;
       assertFns(cv);
 
       const sec = ((performance.now() - t0) / 1000).toFixed(1);
-      onStatus?.(`OpenCV מוכן אחרי ${sec} שנ׳`);
+      onStatus?.(`OpenCV ready after ${sec}s`);
       return { cv, fromCache: false, source: "local", seconds: Number(sec) };
     } catch (e) {
       loadPromise = null;
@@ -82,13 +83,9 @@ export function loadOpenCv(onStatus) {
   return loadPromise;
 }
 
-/**
- * Android WebViews disagree on instantiate() return shape:
- * sometimes { instance, module }, sometimes the Instance itself.
- */
 function wasmInstanceFrom(result) {
   if (!result) return null;
-  if (result.exports) return result; // already an Instance
+  if (result.exports) return result;
   if (result.instance?.exports) return result.instance;
   return null;
 }
@@ -121,33 +118,35 @@ function bootWithCompiledModule(compiledModule, onStatus) {
         }
       },
       instantiateWasm(imports, receiveInstance) {
+        onStatus?.("OpenCV: WebAssembly.instantiate…");
         WebAssembly.instantiate(compiledModule, imports)
           .then((result) => {
             const instance = wasmInstanceFrom(result);
             if (!instance) {
               fail(
                 new Error(
-                  "instantiate לא החזיר instance (WebView). נסה דפדפן אחר או צבע רצפה."
+                  "instantiate returned no instance (WebView). Try another browser or floor-color algorithm."
                 )
               );
               return;
             }
+            onStatus?.("OpenCV: instance OK, finishing runtime…");
             try {
-              // One-arg form is safest across emscripten builds.
               receiveInstance(instance);
             } catch (e) {
               fail(e);
             }
           })
           .catch((err) => fail(err));
-        // Empty object = async instantiate for this OpenCV/emscripten build.
-        // (Returning false left Module.asm falsy and broke init on some devices.)
         return {};
       },
     };
 
-    injectScript(OPENCV_LOCAL)
-      .then(() => waitForMat(WAIT_MS, onStatus))
+    injectScript(OPENCV_LOCAL, onStatus)
+      .then(() => {
+        onStatus?.("OpenCV: waiting for Mat… 0s");
+        return waitForMat(WAIT_MS, onStatus);
+      })
       .then(ok)
       .catch(fail);
   });
@@ -171,20 +170,20 @@ function compileWasmInWorker(wasmBinary, onStatus) {
         URL.createObjectURL(new Blob([source], { type: "application/javascript" }))
       );
     } catch (e) {
-      reject(new Error("Worker לא זמין במכשיר הזה"));
+      reject(new Error("Web Worker not available on this device"));
       return;
     }
 
     const t0 = Date.now();
     const iv = setInterval(() => {
       onStatus?.(
-        `OpenCV: מקמפל ב־Worker… ${Math.round((Date.now() - t0) / 1000)}s`
+        `OpenCV: compiling in Worker… ${Math.round((Date.now() - t0) / 1000)}s`
       );
     }, 400);
 
     const to = setTimeout(() => {
       cleanup();
-      reject(new Error("פסק זמן קימפול Worker (90s)"));
+      reject(new Error("Worker compile timeout (90s)"));
     }, 90000);
 
     const cleanup = () => {
@@ -212,7 +211,7 @@ function compileWasmInWorker(wasmBinary, onStatus) {
       worker.postMessage(copy.buffer, [copy.buffer]);
     } catch (e) {
       cleanup();
-      reject(new Error("העברת WASM ל־Worker נכשלה"));
+      reject(new Error("Failed to transfer WASM to Worker"));
     }
   });
 }
@@ -223,7 +222,7 @@ async function fetchWasm(url, onStatus) {
   const len = Number(res.headers.get("content-length") || 0);
   if (!res.body?.getReader || !len) {
     const buf = await res.arrayBuffer();
-    onStatus?.(`OpenCV: WASM הורד (${(buf.byteLength / 1e6).toFixed(1)}MB)`);
+    onStatus?.(`OpenCV: WASM downloaded (${(buf.byteLength / 1e6).toFixed(1)}MB)`);
     return new Uint8Array(buf);
   }
   const reader = res.body.getReader();
@@ -238,7 +237,7 @@ async function fetchWasm(url, onStatus) {
     const pct = Math.min(100, Math.round((received / len) * 100));
     if (pct >= lastPct + 5) {
       lastPct = pct;
-      onStatus?.(`OpenCV: מוריד WASM ${pct}%`);
+      onStatus?.(`OpenCV: downloading WASM ${pct}%`);
     }
   }
   const out = new Uint8Array(received);
@@ -247,9 +246,9 @@ async function fetchWasm(url, onStatus) {
     out.set(c, offset);
     offset += c.length;
   }
-  onStatus?.(`OpenCV: WASM הורד (${(out.byteLength / 1e6).toFixed(1)}MB)`);
+  onStatus?.(`OpenCV: WASM downloaded (${(out.byteLength / 1e6).toFixed(1)}MB)`);
   if (out.byteLength < 1_000_000) {
-    throw new Error(`WASM קטן מדי (${out.byteLength}B)`);
+    throw new Error(`WASM too small (${out.byteLength}B)`);
   }
   return out;
 }
@@ -262,7 +261,7 @@ function assertFns(cv) {
   const missing = REQUIRED_FNS.filter(
     (name) => typeof cv[name] !== "function" && typeof cv[name] !== "object"
   );
-  if (missing.length) throw new Error(`OpenCV חסר: ${missing.join(", ")}`);
+  if (missing.length) throw new Error(`OpenCV missing: ${missing.join(", ")}`);
 }
 
 function clearRuntime() {
@@ -280,15 +279,43 @@ function clearRuntime() {
   self.__OPENCV_LAST_ABORT = "";
 }
 
-function injectScript(scriptUrl) {
+function injectScript(scriptUrl, onStatus) {
   return new Promise((resolve, reject) => {
     document.querySelectorAll("script[data-opencv-src]").forEach((el) => el.remove());
+    const t0 = Date.now();
+    let poll = null;
+    let timer = null;
+
+    const cleanup = () => {
+      if (poll != null) clearInterval(poll);
+      if (timer != null) clearTimeout(timer);
+    };
+
+    poll = setInterval(() => {
+      const sec = Math.round((Date.now() - t0) / 1000);
+      onStatus?.(
+        `OpenCV: loading opencv.js… ${sec}s (if stuck here, tab may be frozen — close it)`
+      );
+    }, 400);
+
+    timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`opencv.js load timeout (${SCRIPT_LOAD_MS / 1000}s)`));
+    }, SCRIPT_LOAD_MS);
+
     const s = document.createElement("script");
     s.async = false;
     s.src = scriptUrl;
     s.dataset.opencvSrc = scriptUrl;
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error("טעינת opencv.js נכשלה"));
+    s.onload = () => {
+      cleanup();
+      onStatus?.("OpenCV: opencv.js evaluated");
+      resolve();
+    };
+    s.onerror = () => {
+      cleanup();
+      reject(new Error("Failed to load opencv.js"));
+    };
     document.head.appendChild(s);
   });
 }
@@ -343,14 +370,14 @@ function waitForMat(timeoutMs, onStatus) {
       }
       const sec = Math.round((Date.now() - t0) / 1000);
       onStatus?.(
-        `OpenCV: מחכה ל־Mat… ${sec}s | cv=${typeof window.cv} run=${window.cv?.calledRun ? 1 : 0}`
+        `OpenCV: waiting for Mat… ${sec}s | cv=${typeof window.cv} run=${window.cv?.calledRun ? 1 : 0}`
       );
     }, 400);
 
     timer = setTimeout(() => {
       fail(
         new Error(
-          `אין Mat אחרי ${Math.round(timeoutMs / 1000)}s — עבור לצבע רצפה`
+          `No Mat after ${Math.round(timeoutMs / 1000)}s — switch to floor-color algorithm`
         )
       );
     }, timeoutMs);

@@ -76,7 +76,7 @@ export function analyzeSectors(tracks, labels, Hconf, width, height, calib, opts
 
 export function suggestDirection(sectorResult) {
   const { sectors } = sectorResult;
-  if (!sectors.length) return { cmd: "S", reason: "אין מגזרים", side: "none" };
+  if (!sectors.length) return { cmd: "S", reason: "No sectors", side: "none" };
 
   const corridor = sectors.filter((s) => s.inCorridor);
   const corridorBlocked = corridor.some((s) => s.state === "BLOCKED");
@@ -84,7 +84,7 @@ export function suggestDirection(sectorResult) {
   const corridorUnknown = corridor.some((s) => s.state === "UNKNOWN");
 
   if (corridorClear && !corridorBlocked) {
-    return { cmd: "F", reason: "מסדרון פנוי", side: "center" };
+    return { cmd: "F", reason: "Corridor clear", side: "center" };
   }
 
   // Score openness: CLEAR=2, UNKNOWN=0, BLOCKED=-2
@@ -101,13 +101,13 @@ export function suggestDirection(sectorResult) {
 
   if (corridorBlocked || corridorUnknown) {
     if (leftScore > rightScore + 0.5) {
-      return { cmd: "L", reason: "מכשול — פתוח יותר שמאלה", side: "left" };
+      return { cmd: "L", reason: "Obstacle — more open on the left", side: "left" };
     }
     if (rightScore > leftScore + 0.5) {
-      return { cmd: "R", reason: "מכשול — פתוח יותר ימינה", side: "right" };
+      return { cmd: "R", reason: "Obstacle — more open on the right", side: "right" };
     }
-    return { cmd: "S", reason: "מכשול / לא ודאי — עצירה", side: "none" };
+    return { cmd: "S", reason: "Obstacle / uncertain — stop", side: "none" };
   }
 
-  return { cmd: "S", reason: "ראייה לא אמינה", side: "none" };
+  return { cmd: "S", reason: "Vision unreliable", side: "none" };
 }

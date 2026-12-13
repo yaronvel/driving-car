@@ -93,7 +93,7 @@ export class CameraSource {
     }
 
     if (!this.stream) {
-      throw lastErr || new Error("לא ניתן לפתוח מצלמה");
+      throw lastErr || new Error("Cannot open camera");
     }
 
     // Remember deviceId for next switch
@@ -127,7 +127,7 @@ export class CameraSource {
       };
       const fail = () => {
         cleanup();
-        reject(new Error("פסק זמן בפתיחת מצלמה"));
+        reject(new Error("Camera open timeout"));
       };
       const cleanup = () => {
         clearTimeout(timer);
@@ -154,7 +154,7 @@ export class CameraSource {
             label.includes("back") ||
             label.includes("rear") ||
             label.includes("environment") ||
-            label.includes("אחור")
+            label.includes("back")
           );
         }
         return (
@@ -162,7 +162,7 @@ export class CameraSource {
           label.includes("user") ||
           label.includes("face") ||
           label.includes("selfie") ||
-          label.includes("קדמ")
+          label.includes("front")
         );
       });
       const picked = match || (wantBack ? cams[cams.length - 1] : cams[0]);

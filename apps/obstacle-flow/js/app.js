@@ -1,17 +1,17 @@
-import { CarBle } from "./ble.js?v=1.2.5";
-import { ShortTts } from "./tts.js?v=1.2.5";
-import { CameraSource } from "./camera.js?v=1.2.5";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.2.5";
-import { FlowTracker } from "./flowTracker.js?v=1.2.5";
-import { FloorHomography } from "./homography.js?v=1.2.5";
-import { classifyTracks, meanFlow } from "./parallax.js?v=1.2.5";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.2.5";
-import { Navigator, NavState } from "./navigator.js?v=1.2.5";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.2.5";
-import { PerfManager } from "./perf.js?v=1.2.5";
-import { runBenchmark, downloadJson } from "./benchmark.js?v=1.2.5";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.2.5";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.2.5";
+import { CarBle } from "./ble.js?v=1.3.0";
+import { ShortTts } from "./tts.js?v=1.3.0";
+import { CameraSource } from "./camera.js?v=1.3.0";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.0";
+import { FlowTracker } from "./flowTracker.js?v=1.3.0";
+import { FloorHomography } from "./homography.js?v=1.3.0";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.0";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.0";
+import { Navigator, NavState } from "./navigator.js?v=1.3.0";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.0";
+import { PerfManager } from "./perf.js?v=1.3.0";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.0";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.3.0";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.0";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -19,7 +19,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js?v=1.2.5";
+} from "./config.js?v=1.3.0";
 import {
   horizonYRatio,
   floorRoi,
@@ -28,7 +28,7 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js?v=1.2.5";
+} from "./geometry.js?v=1.3.0";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -148,7 +148,7 @@ function syncParamsForm() {
 
 function updateHandheldUi() {
   const on = Boolean(params.handheldMode);
-  setPill(els.modePill, on, on ? "מצב: הליכה ידנית" : "מצב: רכב");
+  setPill(els.modePill, on, on ? "Mode: handheld walk" : "Mode: car");
   if (on) {
     params.motorsEnabled = false;
     els.motorsEnabled.checked = false;
@@ -156,7 +156,7 @@ function updateHandheldUi() {
   } else {
     els.motorsEnabled.disabled = false;
   }
-  els.btnHandheld.textContent = on ? "יציאה מהליכה ידנית" : "מצב הליכה ידנית";
+  els.btnHandheld.textContent = on ? "Exit handheld walk" : "Handheld walk mode";
 }
 
 function readParamsForm() {
@@ -266,7 +266,7 @@ async function processFlowFrame(frame) {
   const roi = floorRoi(calib, w, h);
   const floorOk = hasEnoughFloor(calib);
   els.floorWarn.classList.toggle("show", !floorOk);
-  els.calibStats.textContent = `רצפה גאומטרית ≈ ${(floorImageFraction(calib) * 100).toFixed(0)}% מהתמונה · אופק y=${roi.horizonY}`;
+  els.calibStats.textContent = `Geometric floor ≈ ${(floorImageFraction(calib) * 100).toFixed(0)}% % of image · horizon y=${roi.horizonY}`;
 
   const trackRes = tracker.process(imageData, frame.at, {
     maxFeatures: params.maxFeatures,
@@ -315,7 +315,7 @@ async function processFlowFrame(frame) {
 
   if (navigator.state === NavState.INITIALIZING && Hres.ok && translating) {
     navigator.markFloorReady();
-    speak("רצפה מוכנה");
+    speak("Floor ready");
   }
 
   const decision = navigator.step({
@@ -335,14 +335,14 @@ async function processFlowFrame(frame) {
     await sendDrive(decision.cmd);
     lastDriveAt = now;
     if (decision.cmd !== "S") {
-      speak(decision.cmd === "F" ? "קדימה" : decision.cmd === "L" ? "שמאלה" : "ימינה");
+      speak(decision.cmd === "F" ? "forward" : decision.cmd === "L" ? "left" : "right");
     }
   } else if (params.handheldMode) {
     // Short cue of what the car *would* do while you walk
     const c = decision.suggested || decision.cmd;
-    if (c === "F") speak("היה קדימה");
-    else if (c === "L") speak("היה שמאלה");
-    else if (c === "R") speak("היה ימינה");
+    if (c === "F") speak("was forward");
+    else if (c === "L") speak("was left");
+    else if (c === "R") speak("was right");
   }
 
   const geo = geometryDebug(w, h);
@@ -483,12 +483,12 @@ async function tickFrame() {
     if (params.algorithm === "legacy") {
       lastResult = processLegacyFrame(frame);
     } else {
-      if (!cv) throw new Error("OpenCV לא מוכן");
+      if (!cv) throw new Error("OpenCV not ready");
       lastResult = await processFlowFrame(frame);
     }
   } catch (e) {
     log(`vision: ${e.message}`);
-    navigator.emergencyStop("כשל ראייה");
+    navigator.emergencyStop("Vision failure");
     await sendDrive("S");
   } finally {
     perf.end();
@@ -520,10 +520,10 @@ async function ensureOpenCv() {
   if (cvLoading) return cvLoading;
 
   showCvOverlay(
-    "טוען OpenCV",
-    "אם מונה השניות לא זז — הלשונית קפואה: סגור ופתח מחדש. אין יותר נסיון CDN שתקוע."
+    "Loading OpenCV",
+    "If the seconds counter freezes, the tab is stuck — close and reopen."
   );
-  speak("טוען OpenCV");
+  speak("Loading OpenCV");
 
   cvLoading = loadOpenCv((status) => {
     setPill(els.cvPill, false, status.slice(0, 36));
@@ -535,22 +535,22 @@ async function ensureOpenCv() {
       cv = c;
       tracker = new FlowTracker(cv);
       floorH = new FloorHomography(cv);
-      setPill(els.cvPill, true, "OpenCV מוכן");
-      const msg = `OpenCV מוכן${seconds ? ` (${seconds} שנ׳)` : ""}`;
-      showCvOverlay(msg, "אפשר להתחיל לולאת דיבאג.");
+      setPill(els.cvPill, true, "OpenCV ready");
+      const msg = `OpenCV ready${seconds ? ` (${seconds} s)` : ""}`;
+      showCvOverlay(msg, "You can start the debug loop.");
       log(`OpenCV ready (source=${source}${seconds != null ? `, ${seconds}s` : ""}).`);
-      speak("מוכן");
-      if (els.btnLoadCv) els.btnLoadCv.textContent = "OpenCV מוכן";
+      speak("ready");
+      if (els.btnLoadCv) els.btnLoadCv.textContent = "OpenCV ready";
       await new Promise((r) => setTimeout(r, 1500));
       return cv;
     })
     .catch((e) => {
-      setPill(els.cvPill, false, "OpenCV נכשל");
-      showCvOverlay("OpenCV נכשל", e.message);
+      setPill(els.cvPill, false, "OpenCV failed");
+      showCvOverlay("OpenCV failed", e.message);
       log(e.message);
       params.algorithm = "legacy";
       els.algoSelect.value = "legacy";
-      speak("נכשל — צבע רצפה");
+      speak("Failed — floor color");
       throw e;
     })
     .finally(async () => {
@@ -565,7 +565,7 @@ async function ensureOpenCv() {
 async function startLoop() {
   if (loopOn) return;
   if (!camera.ready) {
-    speak("אין מצלמה");
+    speak("No camera");
     return;
   }
   readParamsForm();
@@ -578,8 +578,8 @@ async function startLoop() {
     }
   }
   loopOn = true;
-  els.btnLoop.textContent = "עצור לולאה";
-  speak("לולאה");
+  els.btnLoop.textContent = "Stop loop";
+  speak("loop");
   log("loop start");
   loop();
 }
@@ -587,17 +587,17 @@ async function startLoop() {
 function stopLoop() {
   loopOn = false;
   clearTimeout(raf);
-  els.btnLoop.textContent = "התחל לולאה";
+  els.btnLoop.textContent = "Start loop";
   void sendDrive("S");
 }
 
 async function emergency() {
-  navigator.emergencyStop("עצירת חירום ידנית");
+  navigator.emergencyStop("Manual emergency stop");
   stopLoop();
   params.motorsEnabled = false;
   els.motorsEnabled.checked = false;
   await sendDrive("S");
-  speak("עצירה");
+  speak("stop");
   updateDiag();
 }
 
@@ -618,18 +618,18 @@ els.btnBle.addEventListener("click", async () => {
     if (ble.connected) {
       await sendDrive("S");
       await ble.disconnect();
-      setPill(els.blePill, false, "BLE כבוי");
-      els.btnBle.textContent = "חיבור לרכב";
-      speak("נותק");
+      setPill(els.blePill, false, "BLE off");
+      els.btnBle.textContent = "Connect car";
+      speak("disconnected");
       return;
     }
     await ble.connect();
-    setPill(els.blePill, true, "BLE מחובר");
-    els.btnBle.textContent = "ניתוק";
-    speak("מחובר");
+    setPill(els.blePill, true, "BLE connected");
+    els.btnBle.textContent = "Disconnect";
+    speak("connected");
   } catch (e) {
     log(e.message);
-    speak("BLE נכשל");
+    speak("BLE failed");
   }
 });
 
@@ -643,7 +643,7 @@ async function enableHandheldMode(on) {
   els.handheldMode.checked = params.handheldMode;
   updateHandheldUi();
   saveJson(STORAGE_PARAMS, params);
-  speak(params.handheldMode ? "הליכה ידנית" : "מצב רכב");
+  speak(params.handheldMode ? "Handheld walk" : "Mode: car");
   log(params.handheldMode ? "handheld walk-debug ON (no BLE/motors)" : "handheld OFF");
 }
 
@@ -655,7 +655,7 @@ els.btnHandheld.addEventListener("click", async () => {
     try {
       readCalibForm();
       await camera.start(params.facingMode || "environment");
-      setPill(els.camPill, true, "מצלמה פעילה");
+      setPill(els.camPill, true, "Camera on");
       els.btnLoop.disabled = false;
       if (params.algorithm === "flow") {
         await ensureOpenCv();
@@ -664,11 +664,11 @@ els.btnHandheld.addEventListener("click", async () => {
       floorH?.reset();
       tracker?.reset();
       if (!loopOn) await startLoop();
-      speak("לך לאט");
+      speak("Walk slowly");
       log("handheld: camera + floor init + loop");
     } catch (e) {
       log(e.message);
-      speak("נכשל");
+      speak("failed");
     }
   }
 });
@@ -694,15 +694,15 @@ els.facingMode.addEventListener("change", async () => {
   try {
     // Always restart stream so selfie ↔ rear actually changes on iOS/Bluefy.
     await camera.start(params.facingMode, { forceRestart: true });
-    setPill(els.camPill, true, params.facingMode === "user" ? "סלפי" : "אחורית");
+    setPill(els.camPill, true, params.facingMode === "user" ? "selfie" : "rear");
     els.btnLoop.disabled = false;
-    speak(params.facingMode === "user" ? "סלפי" : "אחורית");
+    speak(params.facingMode === "user" ? "selfie" : "rear");
     tracker?.reset();
     floorH?.reset();
   } catch (e) {
     log(`camera switch failed: ${e.message}`);
-    speak("החלפת מצלמה נכשלה");
-    setPill(els.camPill, false, "מצלמה נכשלה");
+    speak("Camera switch failed");
+    setPill(els.camPill, false, "Camera failed");
   }
 });
 
@@ -712,13 +712,13 @@ els.btnCam.addEventListener("click", async () => {
     readCalibForm();
     readParamsForm();
     await camera.start(params.facingMode || "environment");
-    setPill(els.camPill, true, "מצלמה פעילה");
+    setPill(els.camPill, true, "Camera on");
     els.btnLoop.disabled = false;
-    speak("מצלמה");
+    speak("camera");
     log(`camera on facing=${params.facingMode}`);
   } catch (e) {
     log(e.message);
-    speak("מצלמה נכשלה");
+    speak("Camera failed");
   }
 });
 
@@ -727,7 +727,7 @@ els.btnFloor.addEventListener("click", async () => {
   navigator.startInit();
   floorH?.reset();
   tracker?.reset();
-  speak(params.handheldMode ? "לך לאט קדימה" : "אתחול רצפה");
+  speak(params.handheldMode ? "Walk slowly forward" : "Floor init");
   log(
     params.handheldMode
       ? "floor init — walk slowly forward holding the phone"
@@ -741,7 +741,7 @@ els.btnLoop.addEventListener("click", async () => {
   readParamsForm();
   if (loopOn) {
     stopLoop();
-    speak("עצר");
+    speak("stopped");
   } else await startLoop();
 });
 
@@ -754,13 +754,13 @@ els.motorsEnabled.addEventListener("change", () => {
   if (params.handheldMode) {
     els.motorsEnabled.checked = false;
     params.motorsEnabled = false;
-    speak("בהליכה אין מנועים");
+    speak("Motors off in walk mode");
     return;
   }
   params.motorsEnabled = els.motorsEnabled.checked;
   saveJson(STORAGE_PARAMS, params);
   if (!params.motorsEnabled) void sendDrive("S");
-  speak(params.motorsEnabled ? "מנועים" : "דיבאג");
+  speak(params.motorsEnabled ? "motors" : "debug");
 });
 
 els.ttsEnabled.addEventListener("change", () => tts.setEnabled(els.ttsEnabled.checked));
@@ -776,24 +776,24 @@ els.algoSelect.addEventListener("change", () => {
 document.getElementById("btn-save-calib").addEventListener("click", () => {
   readCalibForm();
   saveJson(STORAGE_CALIB, calib);
-  speak("נשמר");
+  speak("saved");
   log("calib saved");
 });
 
 document.getElementById("btn-save-params").addEventListener("click", () => {
   readParamsForm();
   saveJson(STORAGE_PARAMS, params);
-  speak("נשמר");
+  speak("saved");
 });
 
 document.getElementById("btn-validate").addEventListener("click", () => {
   readCalibForm();
   const frac = floorImageFraction(calib);
   const lines = [
-    `כיוון תמונה: סיבוב ${calib.rotation} מראה ${calib.mirror}`,
-    `פיץ׳ ${calib.pitchDeg}° · רצפה בתמונה ≈ ${(frac * 100).toFixed(0)}%`,
-    frac < 0.08 ? "⚠️ אין מספיק רצפה — הטה מצלמה למטה" : "✓ נראית רצפה גאומטרית",
-    "וודא ידנית: שמאל/ימין פיזיקלי, סמני מרחק מול רצפה אמיתית, זרימה בתנועה קדימה",
+    `Image orientation: rot ${calib.rotation} mirror ${calib.mirror}`,
+    `pitch ${calib.pitchDeg}° · floor in image ≈ ${(frac * 100).toFixed(0)}%`,
+    frac < 0.08 ? "⚠️ Not enough floor — tilt camera down" : "✓ Geometric floor visible",
+    "Manual check: physical L/R, distance marks vs real floor, flow while moving forward",
   ];
   alert(lines.join("\n"));
 });
@@ -802,7 +802,7 @@ document.getElementById("btn-synth").addEventListener("click", () => {
   const res = runSyntheticTests();
   els.testOut.textContent = JSON.stringify(res, null, 2);
   exportBundle.synthetic = res;
-  speak(`${res.passed} עברו`);
+  speak(`${res.passed} passed`);
 });
 
 document.getElementById("btn-export").addEventListener("click", () => {
@@ -821,13 +821,13 @@ document.getElementById("btn-export").addEventListener("click", () => {
 
 document.getElementById("btn-bench").addEventListener("click", async () => {
   if (!camera.ready) {
-    els.testOut.textContent = "צריך מצלמה";
+    els.testOut.textContent = "Need camera";
     return;
   }
   try {
     await ensureOpenCv();
   } catch {
-    els.testOut.textContent = "OpenCV נכשל";
+    els.testOut.textContent = "OpenCV failed";
     return;
   }
   stopLoop();
@@ -860,7 +860,7 @@ document.getElementById("btn-bench").addEventListener("click", async () => {
   );
   exportBundle.benchmark = report;
   els.testOut.textContent = JSON.stringify(report, null, 2);
-  speak("בנצ׳מרק");
+  speak("Benchmark");
   syncParamsForm();
 });
 
@@ -889,16 +889,16 @@ setInterval(() => {
 }, 200);
 
 ble.onConnectionChange = (ok) => {
-  setPill(els.blePill, ok, ok ? "BLE מחובר" : "BLE כבוי");
+  setPill(els.blePill, ok, ok ? "BLE connected" : "BLE off");
   if (!ok) {
-    navigator.emergencyStop("BLE נותק");
+    navigator.emergencyStop("BLE disconnected");
     void sendDrive("S");
   }
 };
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    navigator.emergencyStop("הדפדפן ברקע");
+    navigator.emergencyStop("Browser in background");
     stopLoop();
     void sendDrive("S");
   }
@@ -915,10 +915,10 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.2.5 — fix poll TDZ");
+log("Obstacle Flow v1.3.0 — English UI");
 updateHandheldUi();
-setPill(els.cvPill, false, "OpenCV לא נטען");
-if (els.btnLoadCv) els.btnLoadCv.textContent = "טען OpenCV (כבד)";
+setPill(els.cvPill, false, "OpenCV not loaded");
+if (els.btnLoadCv) els.btnLoadCv.textContent = "Load OpenCV (heavy)";
 
 void registerOpenCvServiceWorker();
 // Do NOT auto-load OpenCV on boot — WASM compile freezes iPhone X for a long time.

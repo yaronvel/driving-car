@@ -1,103 +1,101 @@
 <!DOCTYPE html>
-<html lang="he" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0d1218" />
-  <title>זיהוי מכשולים — זרימה אופטית</title>
+  <title>Obstacle Flow — optical flow</title>
   <link rel="stylesheet" href="./css/style.css" />
 </head>
 <body>
   <header class="top">
     <div class="title-row">
-      <h1>זיהוי מכשולים</h1>
-      <span class="version" id="app-version">v1.2.5</span>
+      <h1>Obstacle detection</h1>
+      <span class="version" id="app-version">v1.3.0</span>
     </div>
-    <p class="tag">בדיקת ראייה · אפשר הליכה ידנית בלי רכב · דיבאג כברירת מחדל</p>
+    <p class="tag">Vision test · handheld walk without a car · debug by default</p>
   </header>
 
   <nav class="tabs" id="tabs">
-    <button type="button" data-tab="cam" class="active">מצלמה ודיבאג</button>
-    <button type="button" data-tab="calib">כיול מצלמה</button>
-    <button type="button" data-tab="algo">אלגוריתם</button>
-    <button type="button" data-tab="tests">בדיקות</button>
+    <button type="button" data-tab="cam" class="active">Camera &amp; debug</button>
+    <button type="button" data-tab="calib">Calibration</button>
+    <button type="button" data-tab="algo">Algorithm</button>
+    <button type="button" data-tab="tests">Tests</button>
   </nav>
 
-  <div id="floor-warn" class="warn-banner">אין מספיק רצפה בתמונה - יש להטות את המצלמה כלפי מטה</div>
+  <div id="floor-warn" class="warn-banner">Not enough floor in view — tilt the camera down</div>
 
-  <!-- Camera / debug -->
   <section class="panel-section active" data-panel="cam">
     <div class="stage-wrap">
       <div class="stage">
         <canvas id="view"></canvas>
         <canvas id="overlay"></canvas>
       </div>
-      <div class="diag" id="diag">ממתין…</div>
+      <div class="diag" id="diag">Waiting…</div>
     </div>
 
     <div class="row">
-      <div class="pill" id="mode-pill" data-ok="false">מצב: רגיל</div>
-      <div class="pill" id="ble-pill" data-ok="false">BLE כבוי</div>
-      <div class="pill" id="cam-pill" data-ok="false">מצלמה כבויה</div>
+      <div class="pill" id="mode-pill" data-ok="false">Mode: normal</div>
+      <div class="pill" id="ble-pill" data-ok="false">BLE off</div>
+      <div class="pill" id="cam-pill" data-ok="false">Camera off</div>
       <div class="pill" id="cv-pill" data-ok="false">OpenCV…</div>
       <div class="pill" id="nav-pill" data-ok="false">STOPPED</div>
     </div>
 
     <div class="card" id="handheld-help">
-      <strong>הליכה ידנית (בלי רכב)</strong>
+      <strong>Handheld walk (no car)</strong>
       <p class="tag" style="margin:0.35rem 0 0">
-        אין צורך ב-BLE. הפעל מצב הליכה → מצלמה → אתחול רצפה תוך הליכה איטית קדימה → צפה בנקודות ירוק/אדום ובמגזרים.
-        המנועים נשארים כבויים.
+        No BLE needed. Enable walk mode → camera → floor init while walking slowly forward → watch green/red points and sectors.
+        Motors stay off.
       </p>
     </div>
 
     <div class="row actions">
-      <button type="button" id="btn-handheld" class="accent">מצב הליכה ידנית</button>
-      <button type="button" id="btn-load-cv" class="primary">טען OpenCV (כבד)</button>
-      <button type="button" id="btn-ble">חיבור לרכב (אופציונלי)</button>
-      <button type="button" id="btn-cam">הפעל מצלמה</button>
-      <button type="button" id="btn-floor">אתחול רצפה</button>
-      <button type="button" id="btn-loop" class="accent" disabled>התחל לולאת דיבאג</button>
-      <button type="button" id="btn-stop" class="danger">עצירה</button>
+      <button type="button" id="btn-handheld" class="accent">Handheld walk mode</button>
+      <button type="button" id="btn-load-cv" class="primary">Load OpenCV (heavy)</button>
+      <button type="button" id="btn-ble">Connect car (optional)</button>
+      <button type="button" id="btn-cam">Start camera</button>
+      <button type="button" id="btn-floor">Init floor</button>
+      <button type="button" id="btn-loop" class="accent" disabled>Start debug loop</button>
+      <button type="button" id="btn-stop" class="danger">Stop</button>
     </div>
 
     <div class="card">
-      <label class="check"><input type="checkbox" id="handheld-mode" /> מצב הליכה ידנית — בלי רכב / בלי מנועים</label>
-      <label>מצלמה
+      <label class="check"><input type="checkbox" id="handheld-mode" /> Handheld walk — no car / no motors</label>
+      <label>Camera
         <select id="facing-mode">
-          <option value="environment" selected>אחורית (מומלץ להליכה)</option>
-          <option value="user">קדמית (סלפי / כמו על הרכב)</option>
+          <option value="environment" selected>Rear (best for walking)</option>
+          <option value="user">Front (selfie / on-car)</option>
         </select>
       </label>
-      <label class="check"><input type="checkbox" id="motors-enabled" /> אפשר נהיגה אוטונומית (מנועים — דורש BLE)</label>
-      <label class="check"><input type="checkbox" id="tts-enabled" checked /> TTS קצר</label>
-      <label class="check"><input type="checkbox" id="invert-dir" /> היפוך קוטביות מנוע (B קדימה)</label>
-      <label class="check"><input type="checkbox" id="invert-steer" /> היפוך שמאל/ימין</label>
+      <label class="check"><input type="checkbox" id="motors-enabled" /> Allow autonomous drive (motors — needs BLE)</label>
+      <label class="check"><input type="checkbox" id="tts-enabled" checked /> Short TTS</label>
+      <label class="check"><input type="checkbox" id="invert-dir" /> Invert motor polarity (B = forward)</label>
+      <label class="check"><input type="checkbox" id="invert-steer" /> Invert left/right</label>
     </div>
 
     <div class="card">
-      <strong>שכבות דיבאג</strong>
-      <label class="check"><input type="checkbox" id="lay-features" checked /> נקודות</label>
-      <label class="check"><input type="checkbox" id="lay-flow" checked /> חצים זרימה</label>
-      <label class="check"><input type="checkbox" id="lay-pred" /> תחזית רצפה</label>
-      <label class="check"><input type="checkbox" id="lay-res" checked /> שאריות</label>
-      <label class="check"><input type="checkbox" id="lay-sec" checked /> מגזרים</label>
+      <strong>Debug layers</strong>
+      <label class="check"><input type="checkbox" id="lay-features" checked /> Points</label>
+      <label class="check"><input type="checkbox" id="lay-flow" checked /> Flow arrows</label>
+      <label class="check"><input type="checkbox" id="lay-pred" /> Floor prediction</label>
+      <label class="check"><input type="checkbox" id="lay-res" checked /> Residuals</label>
+      <label class="check"><input type="checkbox" id="lay-sec" checked /> Sectors</label>
       <label class="check"><input type="checkbox" id="lay-ttc" checked /> TTC</label>
-      <label class="check"><input type="checkbox" id="lay-dir" checked /> כיוון</label>
-      <label class="check"><input type="checkbox" id="lay-geo" checked /> גאומטריה</label>
+      <label class="check"><input type="checkbox" id="lay-dir" checked /> Direction</label>
+      <label class="check"><input type="checkbox" id="lay-geo" checked /> Geometry</label>
     </div>
 
     <pre id="log" class="log"></pre>
   </section>
 
-  <!-- Calibration -->
   <section class="panel-section" data-panel="calib">
     <div class="stage">
       <canvas id="calib-view"></canvas>
       <canvas id="calib-overlay"></canvas>
     </div>
     <div class="card">
-      <label>סיבוב (מעלות)
+      <label>Rotation (degrees)
         <select id="cal-rot">
           <option value="0">0</option>
           <option value="90" selected>90</option>
@@ -105,52 +103,50 @@
           <option value="270">270</option>
         </select>
       </label>
-      <label class="check"><input type="checkbox" id="cal-mirror" /> מראה אופקית</label>
-      <label>גובה מצלמה (ס״מ) <input type="number" id="cal-height" value="12" step="0.5" /></label>
-      <label>פיץ׳ (מעלות, + למעלה) <input type="number" id="cal-pitch" value="28" step="1" /></label>
-      <label>רול (מעלות) <input type="number" id="cal-roll" value="0" step="1" /></label>
+      <label class="check"><input type="checkbox" id="cal-mirror" /> Horizontal mirror</label>
+      <label>Camera height (cm) <input type="number" id="cal-height" value="12" step="0.5" /></label>
+      <label>Pitch (deg, + up) <input type="number" id="cal-pitch" value="28" step="1" /></label>
+      <label>Roll (deg) <input type="number" id="cal-roll" value="0" step="1" /></label>
       <label>HFOV <input type="number" id="cal-hfov" value="70" step="1" /></label>
       <label>VFOV <input type="number" id="cal-vfov" value="54" step="1" /></label>
-      <label>היסט צדדי (ס״מ) <input type="number" id="cal-offset" value="4" step="0.5" /></label>
-      <label>רוחב רובוט (ס״מ) <input type="number" id="cal-width" value="16" step="0.5" /></label>
+      <label>Lateral offset (cm) <input type="number" id="cal-offset" value="4" step="0.5" /></label>
+      <label>Robot width (cm) <input type="number" id="cal-width" value="16" step="0.5" /></label>
       <div class="row actions">
-        <button type="button" id="btn-save-calib" class="accent">שמור כיול</button>
-        <button type="button" id="btn-validate">אשור כיול (צ׳קליסט)</button>
+        <button type="button" id="btn-save-calib" class="accent">Save calibration</button>
+        <button type="button" id="btn-validate">Validate calibration</button>
       </div>
       <p id="calib-stats" class="tag"></p>
     </div>
   </section>
 
-  <!-- Algorithm params -->
   <section class="panel-section" data-panel="algo">
     <div class="card">
-      <label>אלגוריתם
+      <label>Algorithm
         <select id="algo-select">
-          <option value="flow" selected>זרימה אופטית (חדש)</option>
-          <option value="legacy">צבע רצפה (קיים)</option>
+          <option value="flow" selected>Optical flow (new)</option>
+          <option value="legacy">Floor color (legacy)</option>
         </select>
       </label>
-      <label>רוחב עיבוד <input type="number" id="p-w" value="320" /></label>
-      <label>גובה עיבוד <input type="number" id="p-h" value="240" /></label>
-      <label>מקס׳ נקודות <input type="number" id="p-feat" value="120" /></label>
-      <label>יעד FPS <input type="number" id="p-fps" value="10" /></label>
-      <label>חלון LK <input type="number" id="p-win" value="15" /></label>
-      <label>maxLevel LK <input type="number" id="p-level" value="2" /></label>
-      <label>איטרציות LK <input type="number" id="p-iters" value="15" /></label>
-      <label>מגזרים <input type="number" id="p-sec" value="10" /></label>
-      <label class="check"><input type="checkbox" id="p-fb" checked /> בדיקת קדימה-אחורה</label>
-      <button type="button" id="btn-save-params" class="primary">שמור פרמטרים</button>
+      <label>Process width <input type="number" id="p-w" value="320" /></label>
+      <label>Process height <input type="number" id="p-h" value="240" /></label>
+      <label>Max features <input type="number" id="p-feat" value="120" /></label>
+      <label>Target FPS <input type="number" id="p-fps" value="10" /></label>
+      <label>LK window <input type="number" id="p-win" value="15" /></label>
+      <label>LK maxLevel <input type="number" id="p-level" value="2" /></label>
+      <label>LK iterations <input type="number" id="p-iters" value="15" /></label>
+      <label>Sectors <input type="number" id="p-sec" value="10" /></label>
+      <label class="check"><input type="checkbox" id="p-fb" checked /> Forward-backward check</label>
+      <button type="button" id="btn-save-params" class="primary">Save parameters</button>
     </div>
   </section>
 
-  <!-- Tests -->
   <section class="panel-section" data-panel="tests">
     <div class="card">
-      <p class="tag">בנצ׳מרק 30 שנ׳ לכל קונפיג — ללא מנועים. דורש מצלמה + OpenCV.</p>
+      <p class="tag">Benchmark 30s per config — motors off. Needs camera + OpenCV.</p>
       <div class="row actions">
-        <button type="button" id="btn-bench" class="accent">הרץ בנצ׳מרק</button>
-        <button type="button" id="btn-synth">בדיקות סינתטיות</button>
-        <button type="button" id="btn-export">ייצוא JSON</button>
+        <button type="button" id="btn-bench" class="accent">Run benchmark</button>
+        <button type="button" id="btn-synth">Synthetic tests</button>
+        <button type="button" id="btn-export">Export JSON</button>
       </div>
       <pre id="test-out" class="log"></pre>
     </div>
@@ -159,11 +155,11 @@
   <div id="cv-overlay" class="cv-overlay" hidden>
     <div class="cv-overlay-card">
       <div class="cv-spinner" aria-hidden="true"></div>
-      <p id="cv-overlay-title">טוען OpenCV</p>
-      <p id="cv-overlay-detail" class="tag">Android ו־iOS: הורדת WASM + אתחול. עדכונים כל ~2 שנ׳ עד "OpenCV מוכן".</p>
+      <p id="cv-overlay-title">Loading OpenCV</p>
+      <p id="cv-overlay-detail" class="tag">Status should update every ~0.5s. If the timer freezes, close the tab and retry.</p>
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=1.2.5"></script>
+  <script type="module" src="./js/app.js?v=1.3.0"></script>
 </body>
 </html>

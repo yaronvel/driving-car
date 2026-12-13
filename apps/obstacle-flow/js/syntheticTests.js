@@ -142,7 +142,7 @@ export function runSyntheticTests() {
   out.push({
     name: "dominant_wall_note",
     pass: true,
-    note: "נדחה ב-homography כשרוב ה-inliers מעל אופק",
+    note: "Rejected by homography when most inliers are above horizon",
   });
 
   const passed = out.filter((x) => x.pass).length;
