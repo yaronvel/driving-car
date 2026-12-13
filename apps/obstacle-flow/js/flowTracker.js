@@ -1,4 +1,4 @@
-import { safeDelete, termCriteriaType } from "./opencvLoader.js?v=1.1.6";
+import { safeDelete, termCriteriaType } from "./opencvLoader.js?v=1.1.7";
 
 /**
  * Grid-distributed Shi-Tomasi + sparse LK optical flow with track IDs.

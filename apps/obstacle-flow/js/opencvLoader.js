@@ -1,13 +1,25 @@
 /**
- * Load single-thread OpenCV.js WASM, cached after the first download.
+ * Load OpenCV.js with a *stable* script URL so the browser can reuse its
+ * compiled-WASM cache across visits.
+ *
+ * Important: do NOT inject via blob: URLs — each blob URL is unique and forces
+ * iPhone/WebKit to recompile WASM every time (~10–40s freeze).
+ *
+ * We host a copy at ./vendor/opencv.js (same origin as the app). The file is
+ * still ~10MB JS that embeds WASM; we cannot ship "already compiled" machine
+ * code from the web, but a stable same-origin URL is what enables WebKit's
+ * internal bytecode cache after the first successful compile.
  */
 
-export const OPENCV_URL =
+/** Prefer same-origin vendor copy (GitHub Pages). */
+export const OPENCV_LOCAL = new URL("../vendor/opencv.js", import.meta.url).href;
+
+/** CDN fallback if vendor is missing. */
+export const OPENCV_CDN =
   "https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js";
 
-const CACHE_NAME = "obstacle-flow-opencv-v4.10.0";
+const CACHE_NAME = "obstacle-flow-opencv-vendor-v1";
 
-/** Only functions that must exist. Constants are patched separately. */
 const REQUIRED_FNS = [
   "Mat",
   "matFromImageData",
@@ -19,9 +31,6 @@ const REQUIRED_FNS = [
   "TermCriteria",
 ];
 
-/**
- * OpenCV values: COUNT/ITER=1, EPS=2. Many JS builds omit the named exports.
- */
 export function patchCvConstants(cv) {
   if (!cv) return cv;
   if (cv.TERM_CRITERIA_COUNT == null) cv.TERM_CRITERIA_COUNT = 1;
@@ -30,7 +39,6 @@ export function patchCvConstants(cv) {
   if (cv.COLOR_RGBA2GRAY == null && cv.COLOR_RGB2GRAY != null) {
     cv.COLOR_RGBA2GRAY = cv.COLOR_RGB2GRAY;
   }
-  // Common RGBA→GRAY code in OpenCV is 11
   if (cv.COLOR_RGBA2GRAY == null) cv.COLOR_RGBA2GRAY = 11;
   return cv;
 }
@@ -43,7 +51,7 @@ export function termCriteriaType(cv) {
 let loadPromise = null;
 
 /**
- * @returns {Promise<{ cv: object, fromCache: boolean, bytes?: number }>}
+ * @returns {Promise<{ cv: object, fromCache: boolean, source: string }>}
  */
 export function loadOpenCv(onStatus) {
   if (loadPromise) return loadPromise;
@@ -51,23 +59,25 @@ export function loadOpenCv(onStatus) {
     if (window.cv && window.cv.Mat) {
       const cv = patchCvConstants(window.cv);
       assertFns(cv);
-      return { cv, fromCache: true };
+      return { cv, fromCache: true, source: "memory" };
     }
 
-    onStatus?.("בודק מטמון OpenCV…");
-    const { scriptUrl, fromCache, bytes } = await resolveScriptUrl(onStatus);
-    // Download finishes here. WASM *compile* on the main thread is what freezes iPhone.
+    onStatus?.("מכין OpenCV (כתובת יציבה למטמון קימפול)…");
+    const { scriptUrl, fromCache, source } = await resolveStableScriptUrl(onStatus);
+
     onStatus?.(
       fromCache
-        ? "מקמפל OpenCV מהמטמון (עלול להיתקע 10–40 שנ׳)…"
-        : "מקמפל OpenCV אחרי הורדה (עלול להיתקע 10–40 שנ׳)…"
+        ? "מריץ OpenCV — אחרי הקימפול הראשון אמור להיות מהיר יותר…"
+        : "קימפול ראשון של OpenCV (10–40 שנ׳ באייפון) — נשמר במטמון הדפדפן…"
     );
     await yieldToUi();
     const raw = await injectAndWait(scriptUrl);
     const cv = patchCvConstants(raw);
     window.cv = cv;
     assertFns(cv);
-    return { cv, fromCache, bytes };
+    // Warm HTTP/SW cache in background (does not change script URL).
+    void warmCache(scriptUrl);
+    return { cv, fromCache, source };
   })();
   return loadPromise;
 }
@@ -76,58 +86,48 @@ function assertFns(cv) {
   const missing = REQUIRED_FNS.filter(
     (name) => typeof cv[name] !== "function" && typeof cv[name] !== "object"
   );
-  // Mat/Size are classes (functions). COLOR etc. are numbers — not in REQUIRED_FNS.
   if (missing.length) {
     throw new Error(`OpenCV חסר פונקציות: ${missing.join(", ")}`);
   }
 }
 
-async function resolveScriptUrl(onStatus) {
-  if (!("caches" in window)) {
-    onStatus?.("מוריד OpenCV (אין Cache API)…");
-    return { scriptUrl: OPENCV_URL, fromCache: false };
-  }
-
-  const cache = await caches.open(CACHE_NAME);
-  let res = await cache.match(OPENCV_URL);
-  if (res) {
-    const blob = await res.blob();
-    return {
-      scriptUrl: URL.createObjectURL(blob),
-      fromCache: true,
-      bytes: blob.size,
-    };
-  }
-
-  onStatus?.("מוריד OpenCV פעם אחת (~10MB)…");
-  res = await fetch(OPENCV_URL, { mode: "cors", credentials: "omit" });
-  if (!res.ok) {
-    throw new Error(`הורדת OpenCV נכשלה (${res.status})`);
-  }
-  await cache.put(OPENCV_URL, res.clone());
-  const blob = await res.blob();
-  return {
-    scriptUrl: URL.createObjectURL(blob),
-    fromCache: false,
-    bytes: blob.size,
-  };
+/**
+ * Always return a stable http(s) URL — never a blob: URL.
+ */
+async function resolveStableScriptUrl(onStatus) {
+  // Same-origin vendor URL is always preferred (even before we probe) —
+  // script.onerror will fall back to CDN in injectAndWait.
+  onStatus?.("OpenCV מקומי (יציב לקימפול)…");
+  return { scriptUrl: OPENCV_LOCAL, fromCache: true, source: "local" };
 }
 
-/** Let the browser paint the “compiling” UI before WASM blocks the main thread. */
+async function warmCache(scriptUrl) {
+  if (!("caches" in window)) return;
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    if (await cache.match(scriptUrl)) return;
+    const res = await fetch(scriptUrl, { mode: "cors", credentials: "omit", cache: "force-cache" });
+    if (res.ok) await cache.put(scriptUrl, res.clone());
+  } catch {
+    // ignore
+  }
+}
+
 function yieldToUi() {
   return new Promise((resolve) => {
     requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        setTimeout(resolve, 50);
-      });
+      requestAnimationFrame(() => setTimeout(resolve, 50));
     });
   });
 }
 
-function injectAndWait(scriptUrl) {
+function injectAndWait(scriptUrl, allowCdnFallback = true) {
   return new Promise((resolve, reject) => {
     const prev = window.Module;
     let settled = false;
+    let poll;
+    let timer;
+
     const done = (cv) => {
       if (settled) return;
       settled = true;
@@ -157,11 +157,21 @@ function injectAndWait(scriptUrl) {
 
     const s = document.createElement("script");
     s.async = true;
+    // Stable URL is critical for compile caching.
     s.src = scriptUrl;
-    s.onerror = () => fail(new Error("טעינת OpenCV.js נכשלה"));
+    s.onerror = () => {
+      if (allowCdnFallback && scriptUrl !== OPENCV_CDN) {
+        clearInterval(poll);
+        clearTimeout(timer);
+        settled = false;
+        injectAndWait(OPENCV_CDN, false).then(resolve).catch(reject);
+        return;
+      }
+      fail(new Error("טעינת OpenCV.js נכשלה"));
+    };
     document.head.appendChild(s);
 
-    const poll = setInterval(() => {
+    poll = setInterval(() => {
       if (window.cv && typeof window.cv.then === "function") {
         clearInterval(poll);
         window.cv
@@ -175,7 +185,7 @@ function injectAndWait(scriptUrl) {
       }
     }, 50);
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       fail(new Error("פסק זמן בטעינת OpenCV.js"));
     }, 120000);
   });
@@ -194,7 +204,6 @@ export function registerOpenCvServiceWorker() {
   return navigator.serviceWorker
     .register(new URL("../sw.js", import.meta.url), { scope: "./" })
     .then((reg) => {
-      // Force activate updated worker so old cached app JS is not sticky.
       reg.update?.();
       return true;
     })

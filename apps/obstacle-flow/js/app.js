@@ -1,17 +1,17 @@
-import { CarBle } from "./ble.js?v=1.1.6";
-import { ShortTts } from "./tts.js?v=1.1.6";
-import { CameraSource } from "./camera.js?v=1.1.6";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.1.6";
-import { FlowTracker } from "./flowTracker.js?v=1.1.6";
-import { FloorHomography } from "./homography.js?v=1.1.6";
-import { classifyTracks, meanFlow } from "./parallax.js?v=1.1.6";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.1.6";
-import { Navigator, NavState } from "./navigator.js?v=1.1.6";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.1.6";
-import { PerfManager } from "./perf.js?v=1.1.6";
-import { runBenchmark, downloadJson } from "./benchmark.js?v=1.1.6";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.1.6";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.1.6";
+import { CarBle } from "./ble.js?v=1.1.7";
+import { ShortTts } from "./tts.js?v=1.1.7";
+import { CameraSource } from "./camera.js?v=1.1.7";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.1.7";
+import { FlowTracker } from "./flowTracker.js?v=1.1.7";
+import { FloorHomography } from "./homography.js?v=1.1.7";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.1.7";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.1.7";
+import { Navigator, NavState } from "./navigator.js?v=1.1.7";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.1.7";
+import { PerfManager } from "./perf.js?v=1.1.7";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.1.7";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.1.7";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.1.7";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -19,7 +19,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js?v=1.1.6";
+} from "./config.js?v=1.1.7";
 import {
   horizonYRatio,
   floorRoi,
@@ -28,7 +28,7 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js?v=1.1.6";
+} from "./geometry.js?v=1.1.7";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -521,7 +521,7 @@ async function ensureOpenCv() {
 
   showCvOverlay(
     "טוען OpenCV",
-    "ההורדה יכולה להיות מהמטמון. אחר כך קימפול WASM חוסם את המסך ל־10–40 שנ׳ באייפון — זה תקין, לא לסגור."
+    "בפעם הראשונה האייפון מקמפל WASM (~10–40 שנ׳) ואז שומר במטמון פנימי. בפעמים הבאות אמור להיות מהיר יותר — כל עוד לא מנקים נתוני Bluefy."
   );
   speak("טוען");
 
@@ -530,13 +530,12 @@ async function ensureOpenCv() {
     els.cvOverlayTitle.textContent = status;
     log(status);
   })
-    .then(({ cv: c, fromCache, bytes }) => {
+    .then(({ cv: c, source }) => {
       cv = c;
       tracker = new FlowTracker(cv);
       floorH = new FloorHomography(cv);
-      const mb = bytes ? ` ${(bytes / 1e6).toFixed(1)}MB` : "";
-      setPill(els.cvPill, true, fromCache ? "OpenCV מהמטמון" : "OpenCV מוכן");
-      log(`OpenCV ready (${fromCache ? "cache" : "downloaded"}${mb})`);
+      setPill(els.cvPill, true, "OpenCV מוכן");
+      log(`OpenCV ready (source=${source}). First compile is slow; later visits should reuse WebKit cache.`);
       speak("מוכן");
       if (els.btnLoadCv) els.btnLoadCv.textContent = "OpenCV מוכן";
       return cv;
@@ -910,7 +909,7 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.1.6 — OpenCV נטען רק בלחיצה (WASM כבד באייפון)");
+log("Obstacle Flow v1.1.7 — OpenCV מקומי ב־URL יציב (מטמון קימפול בדפדפן)");
 updateHandheldUi();
 setPill(els.cvPill, false, "OpenCV לא נטען");
 if (els.btnLoadCv) els.btnLoadCv.textContent = "טען OpenCV (כבד)";
