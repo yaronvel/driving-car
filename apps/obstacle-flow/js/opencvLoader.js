@@ -297,19 +297,21 @@ function waitForMat(timeoutMs, onStatus) {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
     let settled = false;
+    let poll = null;
+    let timer = null;
 
     const done = (cv) => {
       if (settled) return;
       settled = true;
-      clearInterval(poll);
-      clearTimeout(timer);
+      if (poll != null) clearInterval(poll);
+      if (timer != null) clearTimeout(timer);
       resolve(cv);
     };
     const fail = (err) => {
       if (settled) return;
       settled = true;
-      clearInterval(poll);
-      clearTimeout(timer);
+      if (poll != null) clearInterval(poll);
+      if (timer != null) clearTimeout(timer);
       reject(err);
     };
 
@@ -330,7 +332,7 @@ function waitForMat(timeoutMs, onStatus) {
       };
     }
 
-    const poll = setInterval(() => {
+    poll = setInterval(() => {
       if (isCvReady(window.cv)) {
         done(window.cv);
         return;
@@ -345,7 +347,7 @@ function waitForMat(timeoutMs, onStatus) {
       );
     }, 400);
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       fail(
         new Error(
           `אין Mat אחרי ${Math.round(timeoutMs / 1000)}s — עבור לצבע רצפה`
