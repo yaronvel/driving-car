@@ -1,17 +1,15 @@
-import { CarBle } from "./ble.js?v=1.3.2";
-import { ShortTts } from "./tts.js?v=1.3.2";
-import { CameraSource } from "./camera.js?v=1.3.2";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.2";
-import { FlowTracker } from "./flowTracker.js?v=1.3.2";
-import { FloorHomography } from "./homography.js?v=1.3.2";
-import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.2";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.2";
-import { Navigator, NavState } from "./navigator.js?v=1.3.2";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.2";
-import { PerfManager } from "./perf.js?v=1.3.2";
-import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.2";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.3.2";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.2";
+import { CarBle } from "./ble.js?v=1.3.3";
+import { ShortTts } from "./tts.js?v=1.3.3";
+import { CameraSource } from "./camera.js?v=1.3.3";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.3";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.3";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.3";
+import { Navigator, NavState } from "./navigator.js?v=1.3.3";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.3";
+import { PerfManager } from "./perf.js?v=1.3.3";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.3";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.3.3";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.3";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -19,7 +17,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js?v=1.3.2";
+} from "./config.js?v=1.3.3";
 import {
   horizonYRatio,
   floorRoi,
@@ -28,7 +26,7 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js?v=1.3.2";
+} from "./geometry.js?v=1.3.3";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -269,21 +267,30 @@ async function processFlowFrame(frame) {
   els.floorWarn.classList.toggle("show", !floorOk);
   els.calibStats.textContent = `Geometric floor ≈ ${(floorImageFraction(calib) * 100).toFixed(0)}% % of image · horizon y=${roi.horizonY}`;
 
-  const trackRes = tracker.process(imageData, frame.at, {
-    maxFeatures: params.maxFeatures,
-    lkWin: params.lkWin,
-    lkMaxLevel: params.lkMaxLevel,
-    lkIters: params.lkIters,
-    enableFbCheck: params.enableFbCheck,
-    floorPriorityY0: roi.y0,
-    floorPriorityY1: roi.y1,
-  });
-
-  const Hres = floorH.estimate(trackRes.tracks, {
-    ...roi,
-    width: w,
-    height: h,
-  });
+  const combined = await tracker.processFrame(
+    imageData,
+    frame.at,
+    {
+      maxFeatures: params.maxFeatures,
+      lkWin: params.lkWin,
+      lkMaxLevel: params.lkMaxLevel,
+      lkIters: params.lkIters,
+      enableFbCheck: params.enableFbCheck,
+      floorPriorityY0: roi.y0,
+      floorPriorityY1: roi.y1,
+    },
+    { ...roi, width: w, height: h }
+  );
+  const trackRes = {
+    tracks: combined.tracks || [],
+    detected: combined.detected || 0,
+  };
+  const Hres = combined.Hres || {
+    ok: false,
+    H: null,
+    inlierMask: [],
+    confidence: 0,
+  };
   const flowMag = meanFlow(trackRes.tracks);
   const translating = flowMag > 0.85;
   const turning = navigator.turning;
@@ -522,22 +529,22 @@ async function ensureOpenCv() {
 
   showCvOverlay(
     "Loading OpenCV",
-    "If the seconds counter freezes, the tab is stuck — close and reopen."
+    "Runs in a Web Worker — the seconds counter should keep moving."
   );
   speak("Loading OpenCV");
 
   cvLoading = loadOpenCv((status) => {
-    setPill(els.cvPill, false, status.slice(0, 36));
+    setPill(els.cvPill, false, status.slice(0, 40));
     els.cvOverlayTitle.textContent = status;
     if (els.cvOverlayDetail) els.cvOverlayDetail.textContent = status;
     log(status);
   })
-    .then(async ({ cv: c, source, seconds }) => {
-      cv = c;
-      tracker = new FlowTracker(cv);
-      floorH = new FloorHomography(cv);
+    .then(async ({ client, source, seconds }) => {
+      cv = client;
+      tracker = client;
+      floorH = client;
       setPill(els.cvPill, true, "OpenCV ready");
-      const msg = `OpenCV ready${seconds ? ` (${seconds} s)` : ""}`;
+      const msg = `OpenCV ready${seconds ? ` (${seconds}s)` : ""} (worker)`;
       showCvOverlay(msg, "You can start the debug loop.");
       log(`OpenCV ready (source=${source}${seconds != null ? `, ${seconds}s` : ""}).`);
       speak("ready");
@@ -662,8 +669,8 @@ els.btnHandheld.addEventListener("click", async () => {
         await ensureOpenCv();
       }
       navigator.startInit();
-      floorH?.reset();
-      tracker?.reset();
+      void floorH?.reset?.();
+      void tracker?.reset?.();
       if (!loopOn) await startLoop();
       speak("Walk slowly");
       log("handheld: camera + floor init + loop");
@@ -698,8 +705,8 @@ els.facingMode.addEventListener("change", async () => {
     setPill(els.camPill, true, params.facingMode === "user" ? "selfie" : "rear");
     els.btnLoop.disabled = false;
     speak(params.facingMode === "user" ? "selfie" : "rear");
-    tracker?.reset();
-    floorH?.reset();
+    void tracker?.reset?.();
+    void floorH?.reset?.();
   } catch (e) {
     log(`camera switch failed: ${e.message}`);
     speak("Camera switch failed");
@@ -726,8 +733,8 @@ els.btnCam.addEventListener("click", async () => {
 els.btnFloor.addEventListener("click", async () => {
   tts.unlock();
   navigator.startInit();
-  floorH?.reset();
-  tracker?.reset();
+  void floorH?.reset?.();
+  void tracker?.reset?.();
   speak(params.handheldMode ? "Walk slowly forward" : "Floor init");
   log(
     params.handheldMode
@@ -799,8 +806,8 @@ els.ttsEnabled.addEventListener("change", () => tts.setEnabled(els.ttsEnabled.ch
 els.algoSelect.addEventListener("change", () => {
   params.algorithm = els.algoSelect.value;
   saveJson(STORAGE_PARAMS, params);
-  tracker?.reset();
-  floorH?.reset();
+  void tracker?.reset?.();
+  void floorH?.reset?.();
   navigator.reset();
 });
 
@@ -883,7 +890,7 @@ document.getElementById("btn-bench").addEventListener("click", async () => {
       params.procWidth = cfg.procWidth;
       params.procHeight = cfg.procHeight;
       params.maxFeatures = cfg.maxFeatures;
-      tracker?.reset();
+      void tracker?.reset?.();
     },
     (msg) => {
       els.testOut.textContent = msg;
@@ -946,7 +953,7 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.3.2 — English UI");
+log("Obstacle Flow v1.3.3 — OpenCV in Worker — English UI");
 updateHandheldUi();
 setPill(els.cvPill, false, "OpenCV not loaded");
 if (els.btnLoadCv) els.btnLoadCv.textContent = "Load OpenCV (heavy)";
