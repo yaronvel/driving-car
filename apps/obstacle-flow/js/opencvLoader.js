@@ -1,17 +1,14 @@
 /**
  * Load single-thread OpenCV.js WASM, cached after the first download.
- *
- * Uses a versioned jsDelivr URL (CORS + long HTTP cache) and the Cache API so
- * Bluefy/Safari can serve OpenCV from disk on later visits.
  */
 
-// Versioned + CORS + immutable — better than docs.opencv.org/4.x (no stable cache).
 export const OPENCV_URL =
   "https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js";
 
 const CACHE_NAME = "obstacle-flow-opencv-v4.10.0";
 
-const REQUIRED = [
+/** Only functions that must exist. Constants are patched separately. */
+const REQUIRED_FNS = [
   "Mat",
   "matFromImageData",
   "cvtColor",
@@ -20,21 +17,27 @@ const REQUIRED = [
   "findHomography",
   "Size",
   "TermCriteria",
-  "COLOR_RGBA2GRAY",
 ];
 
 /**
- * Some OpenCV.js builds omit TERM_CRITERIA_* exports.
- * OpenCV values: COUNT/ITER=1, EPS=2.
+ * OpenCV values: COUNT/ITER=1, EPS=2. Many JS builds omit the named exports.
  */
+export function patchCvConstants(cv) {
+  if (!cv) return cv;
+  if (cv.TERM_CRITERIA_COUNT == null) cv.TERM_CRITERIA_COUNT = 1;
+  if (cv.TERM_CRITERIA_ITER == null) cv.TERM_CRITERIA_ITER = 1;
+  if (cv.TERM_CRITERIA_EPS == null) cv.TERM_CRITERIA_EPS = 2;
+  if (cv.COLOR_RGBA2GRAY == null && cv.COLOR_RGB2GRAY != null) {
+    cv.COLOR_RGBA2GRAY = cv.COLOR_RGB2GRAY;
+  }
+  // Common RGBA→GRAY code in OpenCV is 11
+  if (cv.COLOR_RGBA2GRAY == null) cv.COLOR_RGBA2GRAY = 11;
+  return cv;
+}
+
 export function termCriteriaType(cv) {
-  const count =
-    cv.TERM_CRITERIA_COUNT ??
-    cv.TERM_CRITERIA_ITER ??
-    cv.CV_TERMCRIT_ITER ??
-    1;
-  const eps = cv.TERM_CRITERIA_EPS ?? cv.CV_TERMCRIT_EPS ?? 2;
-  return count | eps;
+  patchCvConstants(cv);
+  return cv.TERM_CRITERIA_COUNT | cv.TERM_CRITERIA_EPS;
 }
 
 let loadPromise = null;
@@ -46,25 +49,32 @@ export function loadOpenCv(onStatus) {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     if (window.cv && window.cv.Mat) {
-      const missing = verifyApis(window.cv);
-      if (missing.length) {
-        throw new Error(`OpenCV חסר פונקציות: ${missing.join(", ")}`);
-      }
-      return { cv: window.cv, fromCache: true };
+      const cv = patchCvConstants(window.cv);
+      assertFns(cv);
+      return { cv, fromCache: true };
     }
 
     onStatus?.("בודק מטמון OpenCV…");
     const { scriptUrl, fromCache, bytes } = await resolveScriptUrl(onStatus);
     onStatus?.(fromCache ? "טוען OpenCV מהמטמון…" : "מריץ OpenCV…");
 
-    const cv = await injectAndWait(scriptUrl);
-    const missing = verifyApis(cv);
-    if (missing.length) {
-      throw new Error(`OpenCV חסר פונקציות: ${missing.join(", ")}`);
-    }
+    const raw = await injectAndWait(scriptUrl);
+    const cv = patchCvConstants(raw);
+    window.cv = cv;
+    assertFns(cv);
     return { cv, fromCache, bytes };
   })();
   return loadPromise;
+}
+
+function assertFns(cv) {
+  const missing = REQUIRED_FNS.filter(
+    (name) => typeof cv[name] !== "function" && typeof cv[name] !== "object"
+  );
+  // Mat/Size are classes (functions). COLOR etc. are numbers — not in REQUIRED_FNS.
+  if (missing.length) {
+    throw new Error(`OpenCV חסר פונקציות: ${missing.join(", ")}`);
+  }
 }
 
 async function resolveScriptUrl(onStatus) {
@@ -89,7 +99,6 @@ async function resolveScriptUrl(onStatus) {
   if (!res.ok) {
     throw new Error(`הורדת OpenCV נכשלה (${res.status})`);
   }
-  // Store a clone before consuming.
   await cache.put(OPENCV_URL, res.clone());
   const blob = await res.blob();
   return {
@@ -156,11 +165,6 @@ function injectAndWait(scriptUrl) {
   });
 }
 
-function verifyApis(cv) {
-  if (!cv) return REQUIRED.slice();
-  return REQUIRED.filter((name) => typeof cv[name] === "undefined");
-}
-
 export function safeDelete(mat) {
   try {
     mat?.delete?.();
@@ -169,11 +173,14 @@ export function safeDelete(mat) {
   }
 }
 
-/** Register a tiny SW so opencv survives across sessions even better. */
 export function registerOpenCvServiceWorker() {
   if (!("serviceWorker" in navigator)) return Promise.resolve(false);
   return navigator.serviceWorker
     .register(new URL("../sw.js", import.meta.url), { scope: "./" })
-    .then(() => true)
+    .then((reg) => {
+      // Force activate updated worker so old cached app JS is not sticky.
+      reg.update?.();
+      return true;
+    })
     .catch(() => false);
 }

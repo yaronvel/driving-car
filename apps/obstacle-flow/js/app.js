@@ -1,17 +1,17 @@
-import { CarBle } from "./ble.js";
-import { ShortTts } from "./tts.js";
-import { CameraSource } from "./camera.js";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js";
-import { FlowTracker } from "./flowTracker.js";
-import { FloorHomography } from "./homography.js";
-import { classifyTracks, meanFlow } from "./parallax.js";
-import { analyzeSectors, suggestDirection } from "./sectors.js";
-import { Navigator, NavState } from "./navigator.js";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js";
-import { PerfManager } from "./perf.js";
-import { runBenchmark, downloadJson } from "./benchmark.js";
-import { runSyntheticTests } from "./syntheticTests.js";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js";
+import { CarBle } from "./ble.js?v=1.1.5";
+import { ShortTts } from "./tts.js?v=1.1.5";
+import { CameraSource } from "./camera.js?v=1.1.5";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.1.5";
+import { FlowTracker } from "./flowTracker.js?v=1.1.5";
+import { FloorHomography } from "./homography.js?v=1.1.5";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.1.5";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.1.5";
+import { Navigator, NavState } from "./navigator.js?v=1.1.5";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.1.5";
+import { PerfManager } from "./perf.js?v=1.1.5";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.1.5";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.1.5";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.1.5";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -19,7 +19,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js";
+} from "./config.js?v=1.1.5";
 import {
   horizonYRatio,
   floorRoi,
@@ -28,7 +28,7 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js";
+} from "./geometry.js?v=1.1.5";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -830,7 +830,7 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.1.3 — OpenCV נשמר במטמון אחרי הורדה ראשונה");
+log("Obstacle Flow v1.1.5 — OpenCV constants patched; cache-busted modules");
 updateHandheldUi();
 setPill(els.cvPill, false, "OpenCV…");
 
