@@ -25,7 +25,7 @@ export const DEFAULT_PARAMS = {
   lkIters: 15,
   sectors: 10,
   enableFbCheck: true,
-  algorithm: "flow", // "flow" | "legacy"
+  algorithm: "legacy", // "flow" | "legacy" — default legacy until OpenCV loads cleanly on mobile
   motorsEnabled: false,
   handheldMode: true, // walk-around debug without car
   facingMode: "environment",

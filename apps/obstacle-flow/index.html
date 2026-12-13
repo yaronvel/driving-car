@@ -11,7 +11,7 @@
   <header class="top">
     <div class="title-row">
       <h1>Obstacle detection</h1>
-      <span class="version" id="app-version">v1.3.1</span>
+      <span class="version" id="app-version">v1.3.2</span>
     </div>
     <p class="tag">Vision test · handheld walk without a car · debug by default</p>
   </header>
@@ -124,8 +124,8 @@
     <div class="card">
       <label>Algorithm
         <select id="algo-select">
-          <option value="flow" selected>Optical flow (new)</option>
-          <option value="legacy">Floor color (legacy)</option>
+          <option value="flow">Optical flow (needs OpenCV)</option>
+          <option value="legacy" selected>Floor color (default)</option>
         </select>
       </label>
       <label>Process width <input type="number" id="p-w" value="320" /></label>
@@ -161,6 +161,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=1.3.1"></script>
+  <script type="module" src="./js/app.js?v=1.3.2"></script>
 </body>
 </html>

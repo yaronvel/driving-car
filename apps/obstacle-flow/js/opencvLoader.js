@@ -1,16 +1,16 @@
 /**
  * Load OpenCV.js (Android + iOS).
  *
- * Compile WASM in a Worker, then instantiate on the main thread via
- * Module.instantiateWasm. Status callbacks always include a moving timer
- * during download / compile / script load / Mat wait.
+ * WASM compile runs in a Worker. The JS glue is fetched as text, then run from a
+ * blob URL with async=true so a cached script cannot sync-block appendChild
+ * (that was freezing the UI on "loading JS + instantiate" with no timer).
  */
 
 export const OPENCV_LOCAL = new URL("../vendor/opencv.js", import.meta.url).href;
 export const OPENCV_WASM = new URL("../vendor/opencv_js.wasm", import.meta.url).href;
 
 const WAIT_MS = 40000;
-const SCRIPT_LOAD_MS = 45000;
+const SCRIPT_LOAD_MS = 60000;
 
 const REQUIRED_FNS = [
   "Mat",
@@ -58,14 +58,12 @@ export function loadOpenCv(onStatus) {
       }
 
       const t0 = performance.now();
-      onStatus?.("OpenCV: starting…");
-      onStatus?.("OpenCV: downloading WASM…");
+      onStatus?.("OpenCV: starting… 0s");
+
       const wasmBinary = await fetchWasm(OPENCV_WASM, onStatus);
 
-      onStatus?.("OpenCV: compiling in Worker…");
       const compiled = await compileWasmInWorker(wasmBinary, onStatus);
 
-      onStatus?.("OpenCV: loading JS + instantiate…");
       const cvRaw = await bootWithCompiledModule(compiled, onStatus);
       const cv = patchCvConstants(cvRaw);
       window.cv = cv;
@@ -90,65 +88,132 @@ function wasmInstanceFrom(result) {
   return null;
 }
 
-function bootWithCompiledModule(compiledModule, onStatus) {
+function startTimer(onStatus, label) {
+  const t0 = Date.now();
+  onStatus?.(`${label}… 0s`);
+  const id = setInterval(() => {
+    onStatus?.(`${label}… ${Math.round((Date.now() - t0) / 1000)}s`);
+  }, 250);
+  return () => clearInterval(id);
+}
+
+function yieldToUi() {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => setTimeout(resolve, 50));
+    });
+  });
+}
+
+async function bootWithCompiledModule(compiledModule, onStatus) {
+  self.__OPENCV_LAST_ABORT = "";
+  self.__OPENCV_MODULE = {
+    onAbort(what) {
+      self.__OPENCV_LAST_ABORT = String(what);
+      onStatus?.(`OpenCV abort: ${String(what).slice(0, 100)}`);
+    },
+    printErr(text) {
+      const t = String(text || "");
+      if (/error|fail|abort|exception/i.test(t)) {
+        onStatus?.(`OpenCV err: ${t.slice(0, 100)}`);
+      }
+    },
+    instantiateWasm(imports, receiveInstance) {
+      WebAssembly.instantiate(compiledModule, imports)
+        .then((result) => {
+          const instance = wasmInstanceFrom(result);
+          if (!instance) {
+            self.__OPENCV_LAST_ABORT = "instantiate returned no instance";
+            return;
+          }
+          try {
+            receiveInstance(instance);
+          } catch (e) {
+            self.__OPENCV_LAST_ABORT = String(e);
+          }
+        })
+        .catch((err) => {
+          self.__OPENCV_LAST_ABORT = String(err);
+        });
+      return {};
+    },
+  };
+
+  // Fetch glue as text (UI stays alive), then eval via blob+async script.
+  let stop = startTimer(onStatus, "OpenCV: downloading opencv.js");
+  let code;
+  try {
+    const res = await fetch(OPENCV_LOCAL, { cache: "default" });
+    if (!res.ok) throw new Error(`opencv.js HTTP ${res.status}`);
+    code = await res.text();
+  } finally {
+    stop();
+  }
+  if (!code || code.length < 1000) {
+    throw new Error("opencv.js download looked empty");
+  }
+  onStatus?.(`OpenCV: opencv.js downloaded (${(code.length / 1024).toFixed(0)}KB)`);
+
+  await yieldToUi();
+  stop = startTimer(
+    onStatus,
+    "OpenCV: evaluating JS (UI may pause; timer resumes after)"
+  );
+  await yieldToUi();
+
+  try {
+    await injectBlobScript(code, onStatus);
+  } finally {
+    stop();
+  }
+
+  if (self.__OPENCV_LAST_ABORT) {
+    throw new Error(self.__OPENCV_LAST_ABORT);
+  }
+
+  stop = startTimer(onStatus, "OpenCV: waiting for Mat");
+  try {
+    return await waitForMat(WAIT_MS, onStatus);
+  } finally {
+    stop();
+  }
+}
+
+function injectBlobScript(code, onStatus) {
   return new Promise((resolve, reject) => {
-    let finished = false;
-    const fail = (err) => {
-      if (finished) return;
-      finished = true;
-      reject(err instanceof Error ? err : new Error(String(err)));
-    };
-    const ok = (cv) => {
-      if (finished) return;
-      finished = true;
-      resolve(cv);
-    };
+    document.querySelectorAll("script[data-opencv-src]").forEach((el) => el.remove());
 
-    self.__OPENCV_LAST_ABORT = "";
-    self.__OPENCV_MODULE = {
-      onAbort(what) {
-        self.__OPENCV_LAST_ABORT = String(what);
-        onStatus?.(`OpenCV abort: ${String(what).slice(0, 100)}`);
-        fail(new Error(String(what)));
-      },
-      printErr(text) {
-        const t = String(text || "");
-        if (/error|fail|abort|exception/i.test(t)) {
-          onStatus?.(`OpenCV err: ${t.slice(0, 100)}`);
-        }
-      },
-      instantiateWasm(imports, receiveInstance) {
-        onStatus?.("OpenCV: WebAssembly.instantiate…");
-        WebAssembly.instantiate(compiledModule, imports)
-          .then((result) => {
-            const instance = wasmInstanceFrom(result);
-            if (!instance) {
-              fail(
-                new Error(
-                  "instantiate returned no instance (WebView). Try another browser or floor-color algorithm."
-                )
-              );
-              return;
-            }
-            onStatus?.("OpenCV: instance OK, finishing runtime…");
-            try {
-              receiveInstance(instance);
-            } catch (e) {
-              fail(e);
-            }
-          })
-          .catch((err) => fail(err));
-        return {};
-      },
-    };
+    const blob = new Blob([code], { type: "application/javascript" });
+    const blobUrl = URL.createObjectURL(blob);
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(blobUrl);
+      reject(new Error(`opencv.js evaluate timeout (${SCRIPT_LOAD_MS / 1000}s)`));
+    }, SCRIPT_LOAD_MS);
 
-    injectScript(OPENCV_LOCAL, onStatus)
-      .then(() => {
-        onStatus?.("OpenCV: waiting for Mat… 0s");
-        return waitForMat(WAIT_MS, onStatus);
-      })
-      .then(ok)
-      .catch(fail);
+    const s = document.createElement("script");
+    // async so appendChild cannot sync-execute and freeze before timers paint
+    s.async = true;
+    s.src = blobUrl;
+    s.dataset.opencvSrc = "blob:opencv.js";
+    s.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      URL.revokeObjectURL(blobUrl);
+      onStatus?.("OpenCV: opencv.js onload fired");
+      resolve();
+    };
+    s.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      URL.revokeObjectURL(blobUrl);
+      reject(new Error("Failed to evaluate opencv.js blob"));
+    };
+    document.head.appendChild(s);
   });
 }
 
@@ -174,20 +239,14 @@ function compileWasmInWorker(wasmBinary, onStatus) {
       return;
     }
 
-    const t0 = Date.now();
-    const iv = setInterval(() => {
-      onStatus?.(
-        `OpenCV: compiling in Worker… ${Math.round((Date.now() - t0) / 1000)}s`
-      );
-    }, 400);
-
+    const stop = startTimer(onStatus, "OpenCV: compiling WASM in Worker");
     const to = setTimeout(() => {
       cleanup();
       reject(new Error("Worker compile timeout (90s)"));
     }, 90000);
 
     const cleanup = () => {
-      clearInterval(iv);
+      stop();
       clearTimeout(to);
       try {
         worker.terminate();
@@ -217,40 +276,45 @@ function compileWasmInWorker(wasmBinary, onStatus) {
 }
 
 async function fetchWasm(url, onStatus) {
-  const res = await fetch(url, { cache: "default" });
-  if (!res.ok) throw new Error(`WASM HTTP ${res.status}`);
-  const len = Number(res.headers.get("content-length") || 0);
-  if (!res.body?.getReader || !len) {
-    const buf = await res.arrayBuffer();
-    onStatus?.(`OpenCV: WASM downloaded (${(buf.byteLength / 1e6).toFixed(1)}MB)`);
-    return new Uint8Array(buf);
-  }
-  const reader = res.body.getReader();
-  const chunks = [];
-  let received = 0;
-  let lastPct = -1;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    received += value.length;
-    const pct = Math.min(100, Math.round((received / len) * 100));
-    if (pct >= lastPct + 5) {
-      lastPct = pct;
-      onStatus?.(`OpenCV: downloading WASM ${pct}%`);
+  const stop = startTimer(onStatus, "OpenCV: downloading WASM");
+  try {
+    const res = await fetch(url, { cache: "default" });
+    if (!res.ok) throw new Error(`WASM HTTP ${res.status}`);
+    const len = Number(res.headers.get("content-length") || 0);
+    if (!res.body?.getReader || !len) {
+      const buf = await res.arrayBuffer();
+      onStatus?.(`OpenCV: WASM downloaded (${(buf.byteLength / 1e6).toFixed(1)}MB)`);
+      return new Uint8Array(buf);
     }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+    let lastPct = -1;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.length;
+      const pct = Math.min(100, Math.round((received / len) * 100));
+      if (pct >= lastPct + 5) {
+        lastPct = pct;
+        onStatus?.(`OpenCV: downloading WASM ${pct}%`);
+      }
+    }
+    const out = new Uint8Array(received);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.length;
+    }
+    onStatus?.(`OpenCV: WASM downloaded (${(out.byteLength / 1e6).toFixed(1)}MB)`);
+    if (out.byteLength < 1_000_000) {
+      throw new Error(`WASM too small (${out.byteLength}B)`);
+    }
+    return out;
+  } finally {
+    stop();
   }
-  const out = new Uint8Array(received);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.length;
-  }
-  onStatus?.(`OpenCV: WASM downloaded (${(out.byteLength / 1e6).toFixed(1)}MB)`);
-  if (out.byteLength < 1_000_000) {
-    throw new Error(`WASM too small (${out.byteLength}B)`);
-  }
-  return out;
 }
 
 function isCvReady(cv) {
@@ -277,47 +341,6 @@ function clearRuntime() {
     self.__OPENCV_MODULE = undefined;
   }
   self.__OPENCV_LAST_ABORT = "";
-}
-
-function injectScript(scriptUrl, onStatus) {
-  return new Promise((resolve, reject) => {
-    document.querySelectorAll("script[data-opencv-src]").forEach((el) => el.remove());
-    const t0 = Date.now();
-    let poll = null;
-    let timer = null;
-
-    const cleanup = () => {
-      if (poll != null) clearInterval(poll);
-      if (timer != null) clearTimeout(timer);
-    };
-
-    poll = setInterval(() => {
-      const sec = Math.round((Date.now() - t0) / 1000);
-      onStatus?.(
-        `OpenCV: loading opencv.js… ${sec}s (if stuck here, tab may be frozen — close it)`
-      );
-    }, 400);
-
-    timer = setTimeout(() => {
-      cleanup();
-      reject(new Error(`opencv.js load timeout (${SCRIPT_LOAD_MS / 1000}s)`));
-    }, SCRIPT_LOAD_MS);
-
-    const s = document.createElement("script");
-    s.async = false;
-    s.src = scriptUrl;
-    s.dataset.opencvSrc = scriptUrl;
-    s.onload = () => {
-      cleanup();
-      onStatus?.("OpenCV: opencv.js evaluated");
-      resolve();
-    };
-    s.onerror = () => {
-      cleanup();
-      reject(new Error("Failed to load opencv.js"));
-    };
-    document.head.appendChild(s);
-  });
 }
 
 function waitForMat(timeoutMs, onStatus) {
@@ -372,12 +395,12 @@ function waitForMat(timeoutMs, onStatus) {
       onStatus?.(
         `OpenCV: waiting for Mat… ${sec}s | cv=${typeof window.cv} run=${window.cv?.calledRun ? 1 : 0}`
       );
-    }, 400);
+    }, 250);
 
     timer = setTimeout(() => {
       fail(
         new Error(
-          `No Mat after ${Math.round(timeoutMs / 1000)}s — switch to floor-color algorithm`
+          `No Mat after ${Math.round(timeoutMs / 1000)}s — use floor-color algorithm`
         )
       );
     }, timeoutMs);
