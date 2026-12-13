@@ -1,15 +1,15 @@
-import { CarBle } from "./ble.js?v=1.3.3";
-import { ShortTts } from "./tts.js?v=1.3.3";
-import { CameraSource } from "./camera.js?v=1.3.3";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.3";
-import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.3";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.3";
-import { Navigator, NavState } from "./navigator.js?v=1.3.3";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.3";
-import { PerfManager } from "./perf.js?v=1.3.3";
-import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.3";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.3.3";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.3";
+import { CarBle } from "./ble.js?v=1.3.4";
+import { ShortTts } from "./tts.js?v=1.3.4";
+import { CameraSource } from "./camera.js?v=1.3.4";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.4";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.4";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.4";
+import { Navigator, NavState } from "./navigator.js?v=1.3.4";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.4";
+import { PerfManager } from "./perf.js?v=1.3.4";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.4";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.3.4";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.4";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -17,7 +17,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js?v=1.3.3";
+} from "./config.js?v=1.3.4";
 import {
   horizonYRatio,
   floorRoi,
@@ -26,7 +26,7 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js?v=1.3.3";
+} from "./geometry.js?v=1.3.4";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -496,8 +496,8 @@ async function tickFrame() {
     }
   } catch (e) {
     log(`vision: ${e.message}`);
-    navigator.emergencyStop("Vision failure");
-    await sendDrive("S");
+    // Don't emergency-stop the whole session on a single worker glitch.
+    updateDiag({ line: `vision error: ${e.message}` });
   } finally {
     perf.end();
   }
@@ -724,9 +724,12 @@ els.btnCam.addEventListener("click", async () => {
     els.btnLoop.disabled = false;
     speak("camera");
     log(`camera on facing=${params.facingMode}`);
+    updateDiag({ line: "camera on — starting preview loop" });
+    if (!loopOn) await startLoop();
   } catch (e) {
     log(e.message);
     speak("Camera failed");
+    updateDiag({ line: `camera failed: ${e.message}` });
   }
 });
 
@@ -953,7 +956,7 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.3.3 — OpenCV in Worker — English UI");
+log("Obstacle Flow v1.3.4 — OpenCV in Worker — English UI");
 updateHandheldUi();
 setPill(els.cvPill, false, "OpenCV not loaded");
 if (els.btnLoadCv) els.btnLoadCv.textContent = "Load OpenCV (heavy)";

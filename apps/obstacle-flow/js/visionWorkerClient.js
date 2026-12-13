@@ -96,11 +96,30 @@ export class VisionWorkerClient {
     return this;
   }
 
-  _call(payload, transfer) {
+  _call(payload, transfer, timeoutMs = 8000) {
     const id = this._seq++;
     return new Promise((resolve, reject) => {
-      this._pending.set(id, { resolve, reject });
-      this.worker.postMessage({ ...payload, id }, transfer || []);
+      const timer = setTimeout(() => {
+        this._pending.delete(id);
+        reject(new Error(`OpenCV worker timeout (${timeoutMs}ms) on ${payload.type}`));
+      }, timeoutMs);
+      this._pending.set(id, {
+        resolve: (msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      try {
+        this.worker.postMessage({ ...payload, id }, transfer || []);
+      } catch (e) {
+        clearTimeout(timer);
+        this._pending.delete(id);
+        reject(e);
+      }
     });
   }
 

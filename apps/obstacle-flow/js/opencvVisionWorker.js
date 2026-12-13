@@ -492,10 +492,19 @@ self.onmessage = async (ev) => {
       return;
     }
     try {
+      // Avoid ImageData constructor — missing in some Android worker contexts.
       const data = new Uint8ClampedArray(msg.buffer);
-      const imageData = new ImageData(data, msg.width, msg.height);
+      const imageData = {
+        data,
+        width: msg.width,
+        height: msg.height,
+      };
       const trackRes = trackFrame(imageData, msg.t, msg.opts || {});
       const Hres = estimateH(trackRes.tracks, msg.floorRoi || {});
+      // Clone H to a plain array for structured clone reliability.
+      if (Hres && Hres.H) {
+        Hres.H = Array.from(Hres.H);
+      }
       self.postMessage({
         type: "processResult",
         id: msg.id,
