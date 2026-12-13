@@ -11,9 +11,9 @@
   <header class="top">
     <div class="title-row">
       <h1>Apartment Nav</h1>
-      <span class="version" id="app-version">phase1-v0.3.5</span>
+      <span class="version" id="app-version">v0.4.0</span>
     </div>
-    <p class="tag">Camera free-space + compass 12–30° short pulses + drift hold</p>
+    <p class="tag">OpenCV optical flow (+ luminance fallback) · compass 12–30° pulses · drift hold</p>
   </header>
 
   <main>
@@ -32,6 +32,7 @@
         <div class="pill" id="cam-pill" data-ok="false">Camera off</div>
         <div class="pill" id="compass-pill" data-ok="false">Compass off</div>
         <div class="pill" id="algo-pill" data-ok="false">Algorithm off</div>
+        <div class="pill" id="cv-pill" data-ok="false">OpenCV…</div>
       </div>
 
       <div class="row actions">
@@ -71,6 +72,6 @@
     </section>
   </main>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=0.4.0"></script>
 </body>
 </html>

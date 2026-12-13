@@ -4,6 +4,12 @@ import { CameraPreview } from "./camera.js";
 import { Compass } from "./compass.js";
 import { TurnController } from "./turnController.js";
 import { decideNavigation, estimateFreeSpace } from "./perception.js";
+import {
+  ensureOpenCvReady,
+  buildOpenCvDecision,
+  isOpenCvReady,
+  isUsingLuminanceFallback,
+} from "./opencvPerception.js";
 
 const ble = new CarBle();
 const tts = new DebugTts();
@@ -18,6 +24,7 @@ const els = {
   camPill: document.getElementById("cam-pill"),
   compassPill: document.getElementById("compass-pill"),
   algoPill: document.getElementById("algo-pill"),
+  cvPill: document.getElementById("cv-pill"),
   btnBle: document.getElementById("btn-ble"),
   btnCam: document.getElementById("btn-cam"),
   btnCompass: document.getElementById("btn-compass"),
@@ -130,10 +137,29 @@ async function sendDrive(cmd, turn = 0) {
   return payload;
 }
 
-function buildDecision(sample) {
+function updateCvPill() {
+  if (!els.cvPill) return;
+  if (isOpenCvReady()) {
+    setPill(els.cvPill, true, "OpenCV ready");
+  } else if (isUsingLuminanceFallback()) {
+    setPill(els.cvPill, false, "OpenCV fallback");
+  } else {
+    setPill(els.cvPill, false, "OpenCV…");
+  }
+}
+
+async function buildDecision(sample) {
+  if (isOpenCvReady()) {
+    try {
+      const result = await buildOpenCvDecision(sample);
+      return result;
+    } catch (e) {
+      log(`OpenCV frame failed: ${e.message} — luminance this tick`);
+    }
+  }
   const metrics = estimateFreeSpace(sample);
   const decision = decideNavigation(metrics);
-  return { metrics, decision };
+  return { metrics, decision, source: "luminance" };
 }
 
 async function tickNavLoop(sample) {
@@ -141,7 +167,7 @@ async function tickNavLoop(sample) {
   navBusy = true;
   updateButtons();
   try {
-    const { metrics, decision } = buildDecision(sample);
+    const { metrics, decision, source } = await buildDecision(sample);
     const clearPct = Math.round(metrics.centerClear * 100);
     const roadClear = decision.cmd === "F";
     await tts.speakWait(roadClear ? "road clear" : "road blocked", {
@@ -150,7 +176,7 @@ async function tickNavLoop(sample) {
     });
     setHud(
       decision.state,
-      `${decision.detail} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)} | hdg ${
+      `${decision.detail} | ${source || "vision"} | L ${metrics.leftClear.toFixed(2)} C ${metrics.centerClear.toFixed(2)} R ${metrics.rightClear.toFixed(2)} | hdg ${
         Number.isFinite(compass.heading) ? Math.round(compass.heading) : "?"
       }°`
     );
@@ -262,16 +288,33 @@ async function startNavLoop() {
     return;
   }
   tts.unlock();
+  setHud("opencv", "loading OpenCV worker…");
+  setPill(els.cvPill, false, "OpenCV loading");
+  const cvBoot = await ensureOpenCvReady((msg) => {
+    log(msg);
+    setHud("opencv", msg);
+  });
+  updateCvPill();
+  if (cvBoot.ok) {
+    log("Vision: OpenCV optical flow (worker)");
+  } else {
+    log(`Vision: luminance fallback (${cvBoot.error || "OpenCV unavailable"})`);
+  }
+
   navRunning = true;
   setPill(els.algoPill, true, "Algorithm on");
-  setHud("phase1-loop", "compass-guided navigation started");
+  setHud(
+    "nav-loop",
+    cvBoot.ok
+      ? "OpenCV + compass navigation started"
+      : "luminance + compass navigation started"
+  );
   courseHeading = Number.isFinite(compass.heading) ? compass.heading : null;
   log("Navigation loop started (compass turns band 12–30°, short undershoot pulses)");
-  log(
-    "Clear check: lower image band, center third. Not meters — dark/edge pixels = blocked; forward if centerClear ≥ 0.33."
-  );
   await tts.speakWait(
-    "navigation started. turns twelve to thirty degrees with short pulses. I will fix forward drift.",
+    cvBoot.ok
+      ? "navigation started with open c v. turns twelve to thirty degrees."
+      : "navigation started with fallback vision. turns twelve to thirty degrees.",
     { important: true }
   );
   camera.startLoop();
@@ -404,5 +447,7 @@ window.addEventListener("pagehide", () => {
 syncLoopSlider();
 tts.setEnabled(els.ttsEnabled.checked);
 updateCompassPill();
+updateCvPill();
+if (els.appVersion) els.appVersion.textContent = "v0.4.0";
 setHud("idle", "connect BLE, camera, and compass");
-log("Phase 1 ready. Compass turns accept 12–30°; forward holds course after turns.");
+log("Apartment nav v0.4.0 — OpenCV optical flow with luminance fallback. Compass turns 12–30°.");

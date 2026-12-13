@@ -12,8 +12,9 @@ export class CameraPreview {
     this.timer = 0;
     this.onTick = null;
     this.intervalMs = 500;
-    this.sampleWidth = 160;
-    this.sampleHeight = 120;
+    // Larger sample for OpenCV optical flow; still modest for phone realtime.
+    this.sampleWidth = 320;
+    this.sampleHeight = 240;
   }
 
   get ready() {
