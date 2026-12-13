@@ -11,9 +11,9 @@
   <header class="top">
     <div class="title-row">
       <h1>זיהוי מכשולים</h1>
-      <span class="version" id="app-version">v1.0.0</span>
+      <span class="version" id="app-version">v1.1.0</span>
     </div>
-    <p class="tag">בדיקת ראייה · זרימה אופטית / צבע רצפה · דיבאג כברירת מחדל</p>
+    <p class="tag">בדיקת ראייה · אפשר הליכה ידנית בלי רכב · דיבאג כברירת מחדל</p>
   </header>
 
   <nav class="tabs" id="tabs">
@@ -36,22 +36,39 @@
     </div>
 
     <div class="row">
+      <div class="pill" id="mode-pill" data-ok="false">מצב: רגיל</div>
       <div class="pill" id="ble-pill" data-ok="false">BLE כבוי</div>
       <div class="pill" id="cam-pill" data-ok="false">מצלמה כבויה</div>
       <div class="pill" id="cv-pill" data-ok="false">OpenCV…</div>
       <div class="pill" id="nav-pill" data-ok="false">STOPPED</div>
     </div>
 
+    <div class="card" id="handheld-help">
+      <strong>הליכה ידנית (בלי רכב)</strong>
+      <p class="tag" style="margin:0.35rem 0 0">
+        אין צורך ב-BLE. הפעל מצב הליכה → מצלמה → אתחול רצפה תוך הליכה איטית קדימה → צפה בנקודות ירוק/אדום ובמגזרים.
+        המנועים נשארים כבויים.
+      </p>
+    </div>
+
     <div class="row actions">
-      <button type="button" id="btn-ble" class="primary">חיבור לרכב</button>
+      <button type="button" id="btn-handheld" class="accent">מצב הליכה ידנית</button>
+      <button type="button" id="btn-ble" class="primary">חיבור לרכב (אופציונלי)</button>
       <button type="button" id="btn-cam">הפעל מצלמה</button>
       <button type="button" id="btn-floor">אתחול רצפה</button>
-      <button type="button" id="btn-loop" class="accent" disabled>התחל לולאה</button>
-      <button type="button" id="btn-stop" class="danger">עצירת חירום</button>
+      <button type="button" id="btn-loop" class="accent" disabled>התחל לולאת דיבאג</button>
+      <button type="button" id="btn-stop" class="danger">עצירה</button>
     </div>
 
     <div class="card">
-      <label class="check"><input type="checkbox" id="motors-enabled" /> אפשר נהיגה אוטונומית (מנועים)</label>
+      <label class="check"><input type="checkbox" id="handheld-mode" /> מצב הליכה ידנית — בלי רכב / בלי מנועים</label>
+      <label>מצלמה
+        <select id="facing-mode">
+          <option value="environment" selected>אחורית (מומלץ להליכה)</option>
+          <option value="user">קדמית (סלפי / כמו על הרכב)</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="motors-enabled" /> אפשר נהיגה אוטונומית (מנועים — דורש BLE)</label>
       <label class="check"><input type="checkbox" id="tts-enabled" checked /> TTS קצר</label>
       <label class="check"><input type="checkbox" id="invert-dir" /> היפוך קוטביות מנוע (B קדימה)</label>
       <label class="check"><input type="checkbox" id="invert-steer" /> היפוך שמאל/ימין</label>

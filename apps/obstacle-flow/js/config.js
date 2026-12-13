@@ -27,6 +27,8 @@ export const DEFAULT_PARAMS = {
   enableFbCheck: true,
   algorithm: "flow", // "flow" | "legacy"
   motorsEnabled: false,
+  handheldMode: true, // walk-around debug without car
+  facingMode: "environment",
 };
 
 export function loadJson(key, fallback) {

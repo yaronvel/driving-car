@@ -17,7 +17,9 @@ Two algorithms (selectable):
    - Optional TTC from local expansion when translating
    - 10 navigation sectors: `CLEAR` | `BLOCKED` | `UNKNOWN`
 
-Debug mode is the **default**. Motors stay off until **אפשר נהיגה אוטונומית**.
+**Handheld walk-debug** is the default: no BLE/car required. Tap **מצב הליכה ידנית**, hold the phone, walk slowly forward, and watch overlays. Motors stay locked off in that mode.
+
+On the car, turn handheld off, connect BLE, then enable **אפשר נהיגה אוטונומית**.
 
 ## Physical mount assumptions
 

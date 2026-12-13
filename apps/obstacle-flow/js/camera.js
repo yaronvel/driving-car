@@ -12,6 +12,7 @@ export class CameraSource {
     this.stream = null;
     this.rotation = 90;
     this.mirror = false;
+    this.facingMode = "environment";
     this._work = document.createElement("canvas");
     this._workCtx = this._work.getContext("2d", { willReadFrequently: true });
     this._out = document.createElement("canvas");
@@ -24,12 +25,19 @@ export class CameraSource {
     return Boolean(this.stream && this.video.videoWidth);
   }
 
-  async start() {
-    if (this.stream) return;
+  async start(facingMode) {
+    if (facingMode) this.facingMode = facingMode;
+    if (this.stream) {
+      // Restart if facing mode changed.
+      const track = this.stream.getVideoTracks()[0];
+      const settings = track?.getSettings?.() || {};
+      if (settings.facingMode === this.facingMode || !facingMode) return;
+      this.stop();
+    }
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
-        facingMode: { ideal: "user" },
+        facingMode: { ideal: this.facingMode },
         width: { ideal: 1280 },
         height: { ideal: 720 },
       },

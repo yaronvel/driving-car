@@ -45,15 +45,19 @@ const els = {
   diag: document.getElementById("diag"),
   log: document.getElementById("log"),
   blePill: document.getElementById("ble-pill"),
+  modePill: document.getElementById("mode-pill"),
   camPill: document.getElementById("cam-pill"),
   cvPill: document.getElementById("cv-pill"),
   navPill: document.getElementById("nav-pill"),
   btnBle: document.getElementById("btn-ble"),
+  btnHandheld: document.getElementById("btn-handheld"),
   btnCam: document.getElementById("btn-cam"),
   btnFloor: document.getElementById("btn-floor"),
   btnLoop: document.getElementById("btn-loop"),
   btnStop: document.getElementById("btn-stop"),
   motorsEnabled: document.getElementById("motors-enabled"),
+  handheldMode: document.getElementById("handheld-mode"),
+  facingMode: document.getElementById("facing-mode"),
   ttsEnabled: document.getElementById("tts-enabled"),
   invertDir: document.getElementById("invert-dir"),
   invertSteer: document.getElementById("invert-steer"),
@@ -130,7 +134,23 @@ function syncParamsForm() {
   document.getElementById("p-iters").value = params.lkIters;
   document.getElementById("p-sec").value = params.sectors;
   document.getElementById("p-fb").checked = params.enableFbCheck;
-  els.motorsEnabled.checked = params.motorsEnabled;
+  els.motorsEnabled.checked = params.motorsEnabled && !params.handheldMode;
+  els.handheldMode.checked = Boolean(params.handheldMode);
+  els.facingMode.value = params.facingMode || "environment";
+  updateHandheldUi();
+}
+
+function updateHandheldUi() {
+  const on = Boolean(params.handheldMode);
+  setPill(els.modePill, on, on ? "מצב: הליכה ידנית" : "מצב: רכב");
+  if (on) {
+    params.motorsEnabled = false;
+    els.motorsEnabled.checked = false;
+    els.motorsEnabled.disabled = true;
+  } else {
+    els.motorsEnabled.disabled = false;
+  }
+  els.btnHandheld.textContent = on ? "יציאה מהליכה ידנית" : "מצב הליכה ידנית";
 }
 
 function readParamsForm() {
@@ -144,7 +164,10 @@ function readParamsForm() {
   params.lkIters = Number(document.getElementById("p-iters").value) || 15;
   params.sectors = Number(document.getElementById("p-sec").value) || 10;
   params.enableFbCheck = document.getElementById("p-fb").checked;
-  params.motorsEnabled = els.motorsEnabled.checked;
+  params.handheldMode = els.handheldMode.checked;
+  params.facingMode = els.facingMode.value || "environment";
+  params.motorsEnabled = els.motorsEnabled.checked && !params.handheldMode;
+  updateHandheldUi();
 }
 
 function layersFromUi() {
@@ -186,6 +209,7 @@ function mapCmd(cmd) {
 }
 
 async function sendDrive(cmd) {
+  if (params.handheldMode) return; // never drive in walk-debug mode
   if (!ble.connected) return;
   if (!params.motorsEnabled && cmd !== "S") return;
   const c = mapCmd(cmd);
@@ -196,10 +220,15 @@ async function sendDrive(cmd) {
   }
 }
 
+function motorsAllowed() {
+  return !params.handheldMode && params.motorsEnabled && ble.connected;
+}
+
 function speak(text) {
   if (!text || text === lastSpeak) return;
   lastSpeak = text;
-  tts.say(text, 1400);
+  // Longer gap in handheld so walking isn't flooded with TTS.
+  tts.say(text, params.handheldMode ? 2200 : 1400);
 }
 
 function updateDiag(extra = {}) {
@@ -213,7 +242,7 @@ function updateDiag(extra = {}) {
     `size ${ps.procWidth}x${ps.procHeight}  maxF ${ps.maxFeatures}`,
     `state ${navigator.state}`,
     `reason ${navigator.reason}`,
-    `algo ${params.algorithm}  motors ${params.motorsEnabled ? "ON" : "off"}`,
+    `algo ${params.algorithm}  mode ${params.handheldMode ? "handheld" : "car"}  motors ${motorsAllowed() ? "ON" : "off"}`,
     extra.line || "",
   ]
     .filter(Boolean)
@@ -291,15 +320,23 @@ async function processFlowFrame(frame) {
     stale: performance.now() - frame.at > 800,
     visionFailed: false,
     minTtc,
-    motorsEnabled: params.motorsEnabled,
+    motorsEnabled: motorsAllowed(),
   });
 
-  // Drive pulse (lease-friendly)
+  // Drive pulse (lease-friendly) — skipped in handheld walk mode
   const now = performance.now();
-  if (params.motorsEnabled && ble.connected && now - lastDriveAt > 280) {
+  if (motorsAllowed() && now - lastDriveAt > 280) {
     await sendDrive(decision.cmd);
     lastDriveAt = now;
-    if (decision.cmd !== "S") speak(decision.cmd === "F" ? "קדימה" : decision.cmd === "L" ? "שמאלה" : "ימינה");
+    if (decision.cmd !== "S") {
+      speak(decision.cmd === "F" ? "קדימה" : decision.cmd === "L" ? "שמאלה" : "ימינה");
+    }
+  } else if (params.handheldMode) {
+    // Short cue of what the car *would* do while you walk
+    const c = decision.suggested || decision.cmd;
+    if (c === "F") speak("היה קדימה");
+    else if (c === "L") speak("היה שמאלה");
+    else if (c === "R") speak("היה ימינה");
   }
 
   const geo = geometryDebug(w, h);
@@ -359,7 +396,7 @@ function processLegacyFrame(frame) {
     stale: false,
     visionFailed: false,
     minTtc: null,
-    motorsEnabled: params.motorsEnabled,
+    motorsEnabled: motorsAllowed(),
   });
 
   // Fake sectors for overlay from L/C/R clear
@@ -399,9 +436,7 @@ function processLegacyFrame(frame) {
   );
 
   void (async () => {
-    if (params.motorsEnabled && ble.connected) {
-      await sendDrive(decision.cmd);
-    }
+    if (motorsAllowed()) await sendDrive(decision.cmd);
   })();
 
   return {
@@ -531,15 +566,62 @@ els.btnBle.addEventListener("click", async () => {
   }
 });
 
+async function enableHandheldMode(on) {
+  params.handheldMode = Boolean(on);
+  if (params.handheldMode) {
+    params.motorsEnabled = false;
+    params.facingMode = params.facingMode || "environment";
+    els.facingMode.value = params.facingMode;
+  }
+  els.handheldMode.checked = params.handheldMode;
+  updateHandheldUi();
+  saveJson(STORAGE_PARAMS, params);
+  speak(params.handheldMode ? "הליכה ידנית" : "מצב רכב");
+  log(params.handheldMode ? "handheld walk-debug ON (no BLE/motors)" : "handheld OFF");
+}
+
+els.btnHandheld.addEventListener("click", async () => {
+  tts.unlock();
+  await enableHandheldMode(!params.handheldMode);
+  if (params.handheldMode) {
+    // One-tap path: camera + floor init + debug loop, no car.
+    try {
+      readCalibForm();
+      await camera.start(params.facingMode || "environment");
+      setPill(els.camPill, true, "מצלמה פעילה");
+      els.btnLoop.disabled = false;
+      navigator.startInit();
+      floorH?.reset();
+      tracker?.reset();
+      if (!loopOn) startLoop();
+      speak("לך לאט");
+      log("handheld: camera + floor init + loop");
+    } catch (e) {
+      log(e.message);
+      speak("מצלמה נכשלה");
+    }
+  }
+});
+
+els.handheldMode.addEventListener("change", () => {
+  void enableHandheldMode(els.handheldMode.checked);
+});
+
+els.facingMode.addEventListener("change", () => {
+  params.facingMode = els.facingMode.value;
+  saveJson(STORAGE_PARAMS, params);
+});
+
 els.btnCam.addEventListener("click", async () => {
   tts.unlock();
   try {
     readCalibForm();
-    await camera.start();
+    readParamsForm();
+    await camera.start(params.facingMode || "environment");
     setPill(els.camPill, true, "מצלמה פעילה");
     els.btnLoop.disabled = false;
     speak("מצלמה");
-    log("camera on");
+    log(`camera on facing=${params.facingMode}`);
   } catch (e) {
     log(e.message);
     speak("מצלמה נכשלה");
@@ -551,8 +633,12 @@ els.btnFloor.addEventListener("click", () => {
   navigator.startInit();
   floorH?.reset();
   tracker?.reset();
-  speak("אתחול רצפה");
-  log("floor init — move slowly forward");
+  speak(params.handheldMode ? "לך לאט קדימה" : "אתחול רצפה");
+  log(
+    params.handheldMode
+      ? "floor init — walk slowly forward holding the phone"
+      : "floor init — move car slowly forward"
+  );
   if (!loopOn) startLoop();
 });
 
@@ -571,6 +657,12 @@ els.btnStop.addEventListener("click", () => {
 });
 
 els.motorsEnabled.addEventListener("change", () => {
+  if (params.handheldMode) {
+    els.motorsEnabled.checked = false;
+    params.motorsEnabled = false;
+    speak("בהליכה אין מנועים");
+    return;
+  }
   params.motorsEnabled = els.motorsEnabled.checked;
   saveJson(STORAGE_PARAMS, params);
   if (!params.motorsEnabled) void sendDrive("S");
@@ -723,7 +815,8 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.0.0 — דיבאג כברירת מחדל");
+log("Obstacle Flow v1.1.0 — הליכה ידנית כברירת מחדל (בלי רכב)");
+updateHandheldUi();
 
 loadOpenCv()
   .then((c) => {

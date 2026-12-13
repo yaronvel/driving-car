@@ -49,7 +49,7 @@ export class Navigator {
   startInit() {
     this.emergency = false;
     this.state = NavState.INITIALIZING;
-    this.reason = "אתחול רצפה — הזז לאט קדימה";
+    this.reason = "אתחול רצפה — לך/הזז לאט קדימה";
     this.floorInitDone = false;
   }
 
