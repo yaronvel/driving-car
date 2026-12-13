@@ -105,13 +105,16 @@
     const termType = (cv.TERM_CRITERIA_COUNT || 1) | (cv.TERM_CRITERIA_EPS || 2);
     const criteria = new cv.TermCriteria(termType, 30, 0.01);
     const maxLevel = wide ? 1 : 3;
-    const flags = wide && cv.OPTFLOW_USE_INITIAL_FLOW ? cv.OPTFLOW_USE_INITIAL_FLOW : 0;
+    // OpenCV.js exposes OPTFLOW_USE_INITIAL_FLOW (=4); required for wide-search guesses.
+    const useInit = typeof cv.OPTFLOW_USE_INITIAL_FLOW === "number" ? cv.OPTFLOW_USE_INITIAL_FLOW : 4;
+    const flags = wide ? useInit : 0;
     cv.calcOpticalFlowPyrLK(a, b, p, q, status, err, win, maxLevel, criteria, flags);
 
-    const back = new cv.Mat();
+    // Match Python: when wide, seed reverse LK with a copy of p + USE_INITIAL_FLOW.
+    const back = wide ? p.clone() : new cv.Mat();
     const rev = new cv.Mat();
     const err2 = new cv.Mat();
-    cv.calcOpticalFlowPyrLK(b, a, q, back, rev, err2, win, maxLevel, criteria);
+    cv.calcOpticalFlowPyrLK(b, a, q, back, rev, err2, win, maxLevel, criteria, wide ? useInit : 0);
     err2.delete();
 
     const keptP = [];
@@ -267,15 +270,24 @@
       }
       hm.delete();
 
-      if (typeof cv.estimateAffinePartial2D === "function") {
+      // Python uses estimateAffinePartial2D; many opencv.js builds only ship estimateAffine2D.
+      // Either is fine here — we only need the RANSAC inlier mask (M itself is unused later).
+      const estFn =
+        typeof cv.estimateAffinePartial2D === "function"
+          ? cv.estimateAffinePartial2D.bind(cv)
+          : typeof cv.estimateAffine2D === "function"
+            ? cv.estimateAffine2D.bind(cv)
+            : null;
+      if (estFn) {
         const mask = new cv.Mat();
-        const M = cv.estimateAffinePartial2D(
-          x,
-          y,
-          mask,
-          typeof cv.RANSAC === "number" ? cv.RANSAC : 8,
-          wide ? 6 : 2
-        );
+        const method = typeof cv.RANSAC === "number" ? cv.RANSAC : 8;
+        const thresh = wide ? 6 : 2;
+        let M = null;
+        try {
+          M = estFn(x, y, mask, method, thresh);
+        } catch (e) {
+          M = null;
+        }
         if (M && !M.empty() && cv.countNonZero(mask) >= Math.max(6, 0.55 * n)) {
           const xi = [];
           const yi = [];
@@ -313,12 +325,76 @@
         }
         mask.delete();
         if (M) M.delete();
+      } else {
+        // Last resort: JS RANSAC similarity (same DOF as estimateAffinePartial2D).
+        const sim = ransacSimilarity(pair.pointsX, pair.pointsY, wide ? 6 : 2);
+        if (sim && sim.pointsX.length >= Math.max(6, 0.55 * n)) {
+          const nin = sim.pointsX.length;
+          let minX = Infinity,
+            maxX = -Infinity,
+            minY = Infinity,
+            maxY = -Infinity;
+          for (let i = 0; i < nin; i++) {
+            minX = Math.min(minX, sim.pointsX[i][0]);
+            maxX = Math.max(maxX, sim.pointsX[i][0]);
+            minY = Math.min(minY, sim.pointsX[i][1]);
+            maxY = Math.max(maxY, sim.pointsX[i][1]);
+          }
+          if (Math.hypot(maxX - minX, maxY - minY) >= 0.25 * Math.max(a.rows, a.cols)) {
+            const xi = [];
+            const yi = [];
+            for (let i = 0; i < nin; i++) {
+              xi.push(sim.pointsX[i][0], sim.pointsX[i][1]);
+              yi.push(sim.pointsY[i][0], sim.pointsY[i][1]);
+            }
+            const xm = cv.matFromArray(nin, 1, cv.CV_32FC2, xi);
+            const ym = cv.matFromArray(nin, 1, cv.CV_32FC2, yi);
+            x.delete();
+            y.delete();
+            return { wide: wide, x: xm, y: ym, H: null, pointsX: sim.pointsX, pointsY: sim.pointsY };
+          }
+        }
       }
 
       x.delete();
       y.delete();
     }
     throw new Error("Unknown: too few consistent, well-spaced matches.");
+  }
+
+  /** RANSAC similarity (scale+rot+translate) when OpenCV affine helpers are missing. */
+  function ransacSimilarity(ptsX, ptsY, thresh) {
+    const n = ptsX.length;
+    if (n < 6) return null;
+    let best = null;
+    const iters = Math.min(400, 40 * n);
+    for (let it = 0; it < iters; it++) {
+      const i0 = (Math.random() * n) | 0;
+      let i1 = (Math.random() * n) | 0;
+      if (i1 === i0) i1 = (i0 + 1) % n;
+      const s = similarity([ptsX[i0], ptsX[i1]], [ptsY[i0], ptsY[i1]]);
+      if (s.abs < 1e-6) continue;
+      const mx = (ptsX[i0][0] + ptsX[i1][0]) / 2;
+      const my = (ptsX[i0][1] + ptsX[i1][1]) / 2;
+      const nx = (ptsY[i0][0] + ptsY[i1][0]) / 2;
+      const ny = (ptsY[i0][1] + ptsY[i1][1]) / 2;
+      const inX = [];
+      const inY = [];
+      for (let i = 0; i < n; i++) {
+        const dx = ptsX[i][0] - mx;
+        const dy = ptsX[i][1] - my;
+        const px = s.re * dx - s.im * dy + nx;
+        const py = s.im * dx + s.re * dy + ny;
+        if (Math.hypot(px - ptsY[i][0], py - ptsY[i][1]) <= thresh) {
+          inX.push(ptsX[i]);
+          inY.push(ptsY[i]);
+        }
+      }
+      if (!best || inX.length > best.pointsX.length) {
+        best = { pointsX: inX, pointsY: inY };
+      }
+    }
+    return best;
   }
 
   function direction(r) {
