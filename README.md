@@ -6,6 +6,8 @@ Live page (after GitHub Pages is on): **https://yaronvel.github.io/driving-car/*
 
 Apartment navigation app (Phase 1): **https://yaronvel.github.io/driving-car/apps/apartment-nav/**
 
+Straight drive (compass hold): **https://yaronvel.github.io/driving-car/apps/straight-drive/**
+
 ## Apartment Nav app (Phase 1)
 
 A separate app lives in `apps/apartment-nav/` so experiments for whole-apartment traversal do not disturb the follow-me app.
