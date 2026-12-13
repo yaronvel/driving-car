@@ -8,6 +8,8 @@ Apartment navigation app (Phase 1): **https://yaronvel.github.io/driving-car/app
 
 Straight drive (compass hold): **https://yaronvel.github.io/driving-car/apps/straight-drive/**
 
+Obstacle flow (OpenCV plane+parallax debug): **https://yaronvel.github.io/driving-car/apps/obstacle-flow/**
+
 ## Apartment Nav app (Phase 1)
 
 A separate app lives in `apps/apartment-nav/` so experiments for whole-apartment traversal do not disturb the follow-me app.

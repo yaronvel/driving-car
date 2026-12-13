@@ -1,0 +1,743 @@
+import { CarBle } from "./ble.js";
+import { ShortTts } from "./tts.js";
+import { CameraSource } from "./camera.js";
+import { loadOpenCv } from "./opencvLoader.js";
+import { FlowTracker } from "./flowTracker.js";
+import { FloorHomography } from "./homography.js";
+import { classifyTracks, meanFlow } from "./parallax.js";
+import { analyzeSectors, suggestDirection } from "./sectors.js";
+import { Navigator, NavState } from "./navigator.js";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js";
+import { PerfManager } from "./perf.js";
+import { runBenchmark, downloadJson } from "./benchmark.js";
+import { runSyntheticTests } from "./syntheticTests.js";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js";
+import {
+  DEFAULT_CALIB,
+  DEFAULT_PARAMS,
+  STORAGE_CALIB,
+  STORAGE_PARAMS,
+  loadJson,
+  saveJson,
+} from "./config.js";
+import {
+  horizonYRatio,
+  floorRoi,
+  floorImageFraction,
+  distanceToRow,
+  robotCenterColumn,
+  corridorHalfWidthPx,
+  hasEnoughFloor,
+} from "./geometry.js";
+
+const ble = new CarBle();
+const tts = new ShortTts();
+const camera = new CameraSource();
+const navigator = new Navigator();
+
+const els = {
+  tabs: document.getElementById("tabs"),
+  floorWarn: document.getElementById("floor-warn"),
+  view: document.getElementById("view"),
+  overlay: document.getElementById("overlay"),
+  calibView: document.getElementById("calib-view"),
+  calibOverlay: document.getElementById("calib-overlay"),
+  diag: document.getElementById("diag"),
+  log: document.getElementById("log"),
+  blePill: document.getElementById("ble-pill"),
+  camPill: document.getElementById("cam-pill"),
+  cvPill: document.getElementById("cv-pill"),
+  navPill: document.getElementById("nav-pill"),
+  btnBle: document.getElementById("btn-ble"),
+  btnCam: document.getElementById("btn-cam"),
+  btnFloor: document.getElementById("btn-floor"),
+  btnLoop: document.getElementById("btn-loop"),
+  btnStop: document.getElementById("btn-stop"),
+  motorsEnabled: document.getElementById("motors-enabled"),
+  ttsEnabled: document.getElementById("tts-enabled"),
+  invertDir: document.getElementById("invert-dir"),
+  invertSteer: document.getElementById("invert-steer"),
+  algoSelect: document.getElementById("algo-select"),
+  testOut: document.getElementById("test-out"),
+  calibStats: document.getElementById("calib-stats"),
+};
+
+const calib = loadJson(STORAGE_CALIB, DEFAULT_CALIB);
+const params = loadJson(STORAGE_PARAMS, DEFAULT_PARAMS);
+
+let cv = null;
+let tracker = null;
+let floorH = null;
+let perf = new PerfManager(params);
+let loopOn = false;
+let raf = 0;
+let lastResult = null;
+let exportBundle = { events: [] };
+let camFps = 0;
+let camFrames = 0;
+let camWindow = performance.now();
+let lastDriveAt = 0;
+let lastSpeak = "";
+
+const procCanvas = document.createElement("canvas");
+const overlayCtx = els.overlay.getContext("2d");
+const calibOverlayCtx = els.calibOverlay.getContext("2d");
+
+function log(msg) {
+  const line = `${new Date().toLocaleTimeString()}  ${msg}`;
+  els.log.textContent = `${line}\n${els.log.textContent}`.slice(0, 6000);
+  exportBundle.events.push({ t: Date.now(), msg });
+}
+
+function setPill(el, ok, text) {
+  el.dataset.ok = String(ok);
+  el.textContent = text;
+}
+
+function syncCalibForm() {
+  document.getElementById("cal-rot").value = String(calib.rotation);
+  document.getElementById("cal-mirror").checked = calib.mirror;
+  document.getElementById("cal-height").value = calib.heightCm;
+  document.getElementById("cal-pitch").value = calib.pitchDeg;
+  document.getElementById("cal-roll").value = calib.rollDeg;
+  document.getElementById("cal-hfov").value = calib.hfovDeg;
+  document.getElementById("cal-vfov").value = calib.vfovDeg;
+  document.getElementById("cal-offset").value = calib.lateralOffsetCm;
+  document.getElementById("cal-width").value = calib.robotWidthCm;
+}
+
+function readCalibForm() {
+  calib.rotation = Number(document.getElementById("cal-rot").value);
+  calib.mirror = document.getElementById("cal-mirror").checked;
+  calib.heightCm = Number(document.getElementById("cal-height").value);
+  calib.pitchDeg = Number(document.getElementById("cal-pitch").value);
+  calib.rollDeg = Number(document.getElementById("cal-roll").value);
+  calib.hfovDeg = Number(document.getElementById("cal-hfov").value);
+  calib.vfovDeg = Number(document.getElementById("cal-vfov").value);
+  calib.lateralOffsetCm = Number(document.getElementById("cal-offset").value);
+  calib.robotWidthCm = Number(document.getElementById("cal-width").value);
+  camera.setTransform(calib.rotation, calib.mirror);
+}
+
+function syncParamsForm() {
+  els.algoSelect.value = params.algorithm;
+  document.getElementById("p-w").value = params.procWidth;
+  document.getElementById("p-h").value = params.procHeight;
+  document.getElementById("p-feat").value = params.maxFeatures;
+  document.getElementById("p-fps").value = params.targetFps;
+  document.getElementById("p-win").value = params.lkWin;
+  document.getElementById("p-level").value = params.lkMaxLevel;
+  document.getElementById("p-iters").value = params.lkIters;
+  document.getElementById("p-sec").value = params.sectors;
+  document.getElementById("p-fb").checked = params.enableFbCheck;
+  els.motorsEnabled.checked = params.motorsEnabled;
+}
+
+function readParamsForm() {
+  params.algorithm = els.algoSelect.value;
+  params.procWidth = Number(document.getElementById("p-w").value) || 320;
+  params.procHeight = Number(document.getElementById("p-h").value) || 240;
+  params.maxFeatures = Number(document.getElementById("p-feat").value) || 120;
+  params.targetFps = Number(document.getElementById("p-fps").value) || 10;
+  params.lkWin = Number(document.getElementById("p-win").value) || 15;
+  params.lkMaxLevel = Number(document.getElementById("p-level").value) || 2;
+  params.lkIters = Number(document.getElementById("p-iters").value) || 15;
+  params.sectors = Number(document.getElementById("p-sec").value) || 10;
+  params.enableFbCheck = document.getElementById("p-fb").checked;
+  params.motorsEnabled = els.motorsEnabled.checked;
+}
+
+function layersFromUi() {
+  return {
+    features: document.getElementById("lay-features").checked,
+    flow: document.getElementById("lay-flow").checked,
+    predicted: document.getElementById("lay-pred").checked,
+    residuals: document.getElementById("lay-res").checked,
+    sectors: document.getElementById("lay-sec").checked,
+    ttc: document.getElementById("lay-ttc").checked,
+    direction: document.getElementById("lay-dir").checked,
+    geometry: document.getElementById("lay-geo").checked,
+  };
+}
+
+function geometryDebug(w, h) {
+  const hy = Math.floor(horizonYRatio(calib) * h);
+  const roi = floorRoi(calib, w, h);
+  const markers = [20, 30, 50, 75, 100, 150].map((cm) => ({
+    cm,
+    y: distanceToRow(calib, cm, h),
+  }));
+  return {
+    horizonY: hy,
+    floorY0: roi.y0,
+    centerCol: robotCenterColumn(calib, w),
+    halfCorr: corridorHalfWidthPx(calib, w),
+    markers,
+    floorFraction: floorImageFraction(calib),
+  };
+}
+
+function mapCmd(cmd) {
+  if (cmd === "F" && els.invertDir.checked) return "B";
+  if ((cmd === "L" || cmd === "R") && els.invertSteer.checked) {
+    return cmd === "L" ? "R" : "L";
+  }
+  return cmd;
+}
+
+async function sendDrive(cmd) {
+  if (!ble.connected) return;
+  if (!params.motorsEnabled && cmd !== "S") return;
+  const c = mapCmd(cmd);
+  try {
+    await ble.send(c, 0);
+  } catch (e) {
+    log(`BLE send error: ${e.message}`);
+  }
+}
+
+function speak(text) {
+  if (!text || text === lastSpeak) return;
+  lastSpeak = text;
+  tts.say(text, 1400);
+}
+
+function updateDiag(extra = {}) {
+  const ps = perf.stats();
+  const r = lastResult || {};
+  els.diag.textContent = [
+    `camFPS ${camFps.toFixed(1)}  procFPS ${ps.processFps.toFixed(1)}`,
+    `avg ${ps.avgMs.toFixed(1)}ms  p95 ${ps.p95Ms.toFixed(1)}ms`,
+    `feat ${r.trackCount ?? 0}  inliers ${r.inliers ?? 0}  Hconf ${(r.Hconf ?? 0).toFixed(2)}`,
+    `obst ${r.obstacleCount ?? 0}  flow ${((r.meanFlow ?? 0)).toFixed(2)}`,
+    `size ${ps.procWidth}x${ps.procHeight}  maxF ${ps.maxFeatures}`,
+    `state ${navigator.state}`,
+    `reason ${navigator.reason}`,
+    `algo ${params.algorithm}  motors ${params.motorsEnabled ? "ON" : "off"}`,
+    extra.line || "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  setPill(els.navPill, navigator.state === NavState.FORWARD, navigator.state);
+}
+
+async function processFlowFrame(frame) {
+  if (!tracker || !floorH) return null;
+  const w = frame.width;
+  const h = frame.height;
+  const ctx = procCanvas.getContext("2d", { willReadFrequently: true });
+  // procCanvas already is frame.canvas from grab
+  const imageData = frame.canvas.getContext("2d").getImageData(0, 0, w, h);
+  const roi = floorRoi(calib, w, h);
+  const floorOk = hasEnoughFloor(calib);
+  els.floorWarn.classList.toggle("show", !floorOk);
+  els.calibStats.textContent = `רצפה גאומטרית ≈ ${(floorImageFraction(calib) * 100).toFixed(0)}% מהתמונה · אופק y=${roi.horizonY}`;
+
+  const trackRes = tracker.process(imageData, frame.at, {
+    maxFeatures: params.maxFeatures,
+    lkWin: params.lkWin,
+    lkMaxLevel: params.lkMaxLevel,
+    lkIters: params.lkIters,
+    enableFbCheck: params.enableFbCheck,
+    floorPriorityY0: roi.y0,
+    floorPriorityY1: roi.y1,
+  });
+
+  const Hres = floorH.estimate(trackRes.tracks, {
+    ...roi,
+    width: w,
+    height: h,
+  });
+  const flowMag = meanFlow(trackRes.tracks);
+  const translating = flowMag > 0.85;
+  const turning = navigator.turning;
+
+  const classified = classifyTracks(
+    trackRes.tracks,
+    Hres.ok ? Hres.H : null,
+    Hres.inlierMask,
+    { minPx: 2.5 }
+  );
+
+  const sectorRes = analyzeSectors(
+    trackRes.tracks,
+    classified.labels,
+    Hres.confidence ?? floorH.confidence,
+    w,
+    h,
+    calib,
+    {
+      sectors: params.sectors,
+      turning,
+      translating: translating && !turning,
+    }
+  );
+  const suggestion = suggestDirection(sectorRes);
+  const minTtc = sectorRes.sectors.reduce((m, s) => {
+    if (s.ttc == null) return m;
+    return m == null ? s.ttc : Math.min(m, s.ttc);
+  }, null);
+
+  if (navigator.state === NavState.INITIALIZING && Hres.ok && translating) {
+    navigator.markFloorReady();
+    speak("רצפה מוכנה");
+  }
+
+  const decision = navigator.step({
+    suggestion,
+    Hconf: Hres.confidence ?? floorH.confidence,
+    translating,
+    floorVisible: floorOk,
+    stale: performance.now() - frame.at > 800,
+    visionFailed: false,
+    minTtc,
+    motorsEnabled: params.motorsEnabled,
+  });
+
+  // Drive pulse (lease-friendly)
+  const now = performance.now();
+  if (params.motorsEnabled && ble.connected && now - lastDriveAt > 280) {
+    await sendDrive(decision.cmd);
+    lastDriveAt = now;
+    if (decision.cmd !== "S") speak(decision.cmd === "F" ? "קדימה" : decision.cmd === "L" ? "שמאלה" : "ימינה");
+  }
+
+  const geo = geometryDebug(w, h);
+  drawDebug(
+    overlayCtx,
+    frame,
+    {
+      tracks: trackRes.tracks,
+      labels: classified.labels,
+      sectors: sectorRes.sectors,
+      suggestion: { cmd: decision.suggested || decision.cmd },
+      geometry: geo,
+      H: Hres.H,
+    },
+    layersFromUi()
+  );
+  // Fit overlay CSS via stage; also copy to view
+  els.view.width = w;
+  els.view.height = h;
+  els.view.getContext("2d").drawImage(frame.canvas, 0, 0);
+
+  return {
+    trackCount: trackRes.tracks.length,
+    inliers: floorH.inliers,
+    Hconf: floorH.confidence,
+    obstacleCount: classified.obstacleCount,
+    meanFlow: flowMag,
+    decision,
+    suggestion,
+    sectorRes,
+  };
+}
+
+function processLegacyFrame(frame) {
+  const w = frame.width;
+  const h = frame.height;
+  const imageData = frame.canvas.getContext("2d").getImageData(0, 0, w, h);
+  const metrics = estimateFreeSpace({ imageData, width: w, height: h });
+  const decisionNav = decideNavigation(metrics);
+  const floorOk = hasEnoughFloor(calib);
+  els.floorWarn.classList.toggle("show", !floorOk);
+
+  // Legacy path does not need optical-flow floor init.
+  if (!navigator.floorInitDone) navigator.markFloorReady();
+
+  const suggestion = {
+    cmd: decisionNav.cmd,
+    reason: decisionNav.detail,
+    side:
+      decisionNav.cmd === "L" ? "left" : decisionNav.cmd === "R" ? "right" : "center",
+  };
+  const decision = navigator.step({
+    suggestion,
+    Hconf: floorOk ? 0.5 : 0,
+    translating: true,
+    floorVisible: floorOk,
+    stale: false,
+    visionFailed: false,
+    minTtc: null,
+    motorsEnabled: params.motorsEnabled,
+  });
+
+  // Fake sectors for overlay from L/C/R clear
+  const sectors = [];
+  for (let i = 0; i < 10; i += 1) {
+    const third = i < 3 ? metrics.leftClear : i < 7 ? metrics.centerClear : metrics.rightClear;
+    sectors.push({
+      index: i,
+      x0: (i / 10) * w,
+      x1: ((i + 1) / 10) * w,
+      state: third > 0.33 ? "CLEAR" : "BLOCKED",
+      ttc: null,
+      inCorridor: i >= 3 && i <= 6,
+      confFloor: third,
+      confObst: 1 - third,
+      floor: 0,
+      obst: 0,
+      uncertain: 0,
+      total: 1,
+    });
+  }
+
+  els.view.width = w;
+  els.view.height = h;
+  els.view.getContext("2d").drawImage(frame.canvas, 0, 0);
+  drawDebug(
+    overlayCtx,
+    frame,
+    {
+      tracks: [],
+      labels: [],
+      sectors,
+      suggestion: { cmd: decision.cmd },
+      geometry: geometryDebug(w, h),
+    },
+    layersFromUi()
+  );
+
+  void (async () => {
+    if (params.motorsEnabled && ble.connected) {
+      await sendDrive(decision.cmd);
+    }
+  })();
+
+  return {
+    trackCount: 0,
+    inliers: 0,
+    Hconf: 0,
+    obstacleCount: 0,
+    meanFlow: 0,
+    decision,
+    suggestion,
+  };
+}
+
+async function tickFrame() {
+  if (!loopOn || !camera.ready) return;
+  camera.setTransform(calib.rotation, calib.mirror);
+  const frame = camera.grabNormalized(
+    procCanvas,
+    params.procWidth,
+    params.procHeight
+  );
+  if (!frame) return;
+
+  camFrames += 1;
+  const now = performance.now();
+  if (now - camWindow > 1000) {
+    camFps = camFrames / ((now - camWindow) / 1000);
+    camFrames = 0;
+    camWindow = now;
+  }
+
+  if (!perf.begin(frame.frameId)) {
+    updateDiag();
+    return;
+  }
+
+  try {
+    if (params.algorithm === "legacy") {
+      lastResult = processLegacyFrame(frame);
+    } else {
+      if (!cv) throw new Error("OpenCV לא מוכן");
+      lastResult = await processFlowFrame(frame);
+    }
+  } catch (e) {
+    log(`vision: ${e.message}`);
+    navigator.emergencyStop("כשל ראייה");
+    await sendDrive("S");
+  } finally {
+    perf.end();
+  }
+  updateDiag();
+}
+
+function loop() {
+  if (!loopOn) return;
+  void tickFrame().finally(() => {
+    const interval = 1000 / Math.max(4, params.targetFps);
+    raf = setTimeout(loop, interval);
+  });
+}
+
+function startLoop() {
+  if (loopOn) return;
+  if (!camera.ready) {
+    speak("אין מצלמה");
+    return;
+  }
+  if (params.algorithm === "flow" && !cv) {
+    speak("אין OpenCV");
+    return;
+  }
+  readParamsForm();
+  readCalibForm();
+  loopOn = true;
+  els.btnLoop.textContent = "עצור לולאה";
+  speak("לולאה");
+  log("loop start");
+  loop();
+}
+
+function stopLoop() {
+  loopOn = false;
+  clearTimeout(raf);
+  els.btnLoop.textContent = "התחל לולאה";
+  void sendDrive("S");
+}
+
+async function emergency() {
+  navigator.emergencyStop("עצירת חירום ידנית");
+  stopLoop();
+  params.motorsEnabled = false;
+  els.motorsEnabled.checked = false;
+  await sendDrive("S");
+  speak("עצירה");
+  updateDiag();
+}
+
+// ---- UI wiring ----
+els.tabs.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-tab]");
+  if (!btn) return;
+  const tab = btn.dataset.tab;
+  els.tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+  document.querySelectorAll(".panel-section").forEach((p) => {
+    p.classList.toggle("active", p.dataset.panel === tab);
+  });
+});
+
+els.btnBle.addEventListener("click", async () => {
+  tts.unlock();
+  try {
+    if (ble.connected) {
+      await sendDrive("S");
+      await ble.disconnect();
+      setPill(els.blePill, false, "BLE כבוי");
+      els.btnBle.textContent = "חיבור לרכב";
+      speak("נותק");
+      return;
+    }
+    await ble.connect();
+    setPill(els.blePill, true, "BLE מחובר");
+    els.btnBle.textContent = "ניתוק";
+    speak("מחובר");
+  } catch (e) {
+    log(e.message);
+    speak("BLE נכשל");
+  }
+});
+
+els.btnCam.addEventListener("click", async () => {
+  tts.unlock();
+  try {
+    readCalibForm();
+    await camera.start();
+    setPill(els.camPill, true, "מצלמה פעילה");
+    els.btnLoop.disabled = false;
+    speak("מצלמה");
+    log("camera on");
+  } catch (e) {
+    log(e.message);
+    speak("מצלמה נכשלה");
+  }
+});
+
+els.btnFloor.addEventListener("click", () => {
+  tts.unlock();
+  navigator.startInit();
+  floorH?.reset();
+  tracker?.reset();
+  speak("אתחול רצפה");
+  log("floor init — move slowly forward");
+  if (!loopOn) startLoop();
+});
+
+els.btnLoop.addEventListener("click", () => {
+  tts.unlock();
+  readParamsForm();
+  if (loopOn) {
+    stopLoop();
+    speak("עצר");
+  } else startLoop();
+});
+
+els.btnStop.addEventListener("click", () => {
+  tts.unlock();
+  void emergency();
+});
+
+els.motorsEnabled.addEventListener("change", () => {
+  params.motorsEnabled = els.motorsEnabled.checked;
+  saveJson(STORAGE_PARAMS, params);
+  if (!params.motorsEnabled) void sendDrive("S");
+  speak(params.motorsEnabled ? "מנועים" : "דיבאג");
+});
+
+els.ttsEnabled.addEventListener("change", () => tts.setEnabled(els.ttsEnabled.checked));
+
+els.algoSelect.addEventListener("change", () => {
+  params.algorithm = els.algoSelect.value;
+  saveJson(STORAGE_PARAMS, params);
+  tracker?.reset();
+  floorH?.reset();
+  navigator.reset();
+});
+
+document.getElementById("btn-save-calib").addEventListener("click", () => {
+  readCalibForm();
+  saveJson(STORAGE_CALIB, calib);
+  speak("נשמר");
+  log("calib saved");
+});
+
+document.getElementById("btn-save-params").addEventListener("click", () => {
+  readParamsForm();
+  saveJson(STORAGE_PARAMS, params);
+  speak("נשמר");
+});
+
+document.getElementById("btn-validate").addEventListener("click", () => {
+  readCalibForm();
+  const frac = floorImageFraction(calib);
+  const lines = [
+    `כיוון תמונה: סיבוב ${calib.rotation} מראה ${calib.mirror}`,
+    `פיץ׳ ${calib.pitchDeg}° · רצפה בתמונה ≈ ${(frac * 100).toFixed(0)}%`,
+    frac < 0.08 ? "⚠️ אין מספיק רצפה — הטה מצלמה למטה" : "✓ נראית רצפה גאומטרית",
+    "וודא ידנית: שמאל/ימין פיזיקלי, סמני מרחק מול רצפה אמיתית, זרימה בתנועה קדימה",
+  ];
+  alert(lines.join("\n"));
+});
+
+document.getElementById("btn-synth").addEventListener("click", () => {
+  const res = runSyntheticTests();
+  els.testOut.textContent = JSON.stringify(res, null, 2);
+  exportBundle.synthetic = res;
+  speak(`${res.passed} עברו`);
+});
+
+document.getElementById("btn-export").addEventListener("click", () => {
+  downloadJson(
+    {
+      ...exportBundle,
+      calib,
+      params,
+      lastResult,
+      perf: perf.stats(),
+      at: new Date().toISOString(),
+    },
+    `obstacle-flow-${Date.now()}.json`
+  );
+});
+
+document.getElementById("btn-bench").addEventListener("click", async () => {
+  if (!camera.ready || !cv) {
+    els.testOut.textContent = "צריך מצלמה ו-OpenCV";
+    return;
+  }
+  stopLoop();
+  params.motorsEnabled = false;
+  els.motorsEnabled.checked = false;
+  const report = await runBenchmark(
+    async () => {
+      camera.setTransform(calib.rotation, calib.mirror);
+      const frame = camera.grabNormalized(
+        procCanvas,
+        params.procWidth,
+        params.procHeight
+      );
+      if (!frame || !perf.begin(frame.frameId)) return null;
+      try {
+        await processFlowFrame(frame);
+      } finally {
+        return perf.end();
+      }
+    },
+    (cfg) => {
+      params.procWidth = cfg.procWidth;
+      params.procHeight = cfg.procHeight;
+      params.maxFeatures = cfg.maxFeatures;
+      tracker?.reset();
+    },
+    (msg) => {
+      els.testOut.textContent = msg;
+    }
+  );
+  exportBundle.benchmark = report;
+  els.testOut.textContent = JSON.stringify(report, null, 2);
+  speak("בנצ׳מרק");
+  syncParamsForm();
+});
+
+// Calibration live preview when on calib tab
+setInterval(() => {
+  const calibPanel = document.querySelector('.panel-section[data-panel="calib"]');
+  if (!calibPanel?.classList.contains("active") || !camera.ready) return;
+  readCalibForm();
+  const frame = camera.grabNormalized(procCanvas, 480, 320);
+  if (!frame) return;
+  els.calibView.width = frame.width;
+  els.calibView.height = frame.height;
+  els.calibView.getContext("2d").drawImage(frame.canvas, 0, 0);
+  drawDebug(
+    calibOverlayCtx,
+    frame,
+    {
+      tracks: [],
+      labels: [],
+      sectors: [],
+      suggestion: null,
+      geometry: geometryDebug(frame.width, frame.height),
+    },
+    { ...DEFAULT_LAYERS, features: false, flow: false, residuals: false, sectors: false, direction: false, geometry: true }
+  );
+}, 200);
+
+ble.onConnectionChange = (ok) => {
+  setPill(els.blePill, ok, ok ? "BLE מחובר" : "BLE כבוי");
+  if (!ok) {
+    navigator.emergencyStop("BLE נותק");
+    void sendDrive("S");
+  }
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    navigator.emergencyStop("הדפדפן ברקע");
+    stopLoop();
+    void sendDrive("S");
+  }
+});
+
+window.addEventListener("pagehide", () => {
+  stopLoop();
+  void ble.stop();
+  camera.stop();
+});
+
+// Boot
+syncCalibForm();
+syncParamsForm();
+camera.setTransform(calib.rotation, calib.mirror);
+tts.setEnabled(els.ttsEnabled.checked);
+log("Obstacle Flow v1.0.0 — דיבאג כברירת מחדל");
+
+loadOpenCv()
+  .then((c) => {
+    cv = c;
+    tracker = new FlowTracker(cv);
+    floorH = new FloorHomography(cv);
+    setPill(els.cvPill, true, "OpenCV מוכן");
+    log("OpenCV ready");
+    speak("מוכן");
+  })
+  .catch((e) => {
+    setPill(els.cvPill, false, "OpenCV נכשל");
+    log(e.message);
+    params.algorithm = "legacy";
+    els.algoSelect.value = "legacy";
+    speak("רק צבע רצפה");
+  });
