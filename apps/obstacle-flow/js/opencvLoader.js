@@ -56,8 +56,13 @@ export function loadOpenCv(onStatus) {
 
     onStatus?.("בודק מטמון OpenCV…");
     const { scriptUrl, fromCache, bytes } = await resolveScriptUrl(onStatus);
-    onStatus?.(fromCache ? "טוען OpenCV מהמטמון…" : "מריץ OpenCV…");
-
+    // Download finishes here. WASM *compile* on the main thread is what freezes iPhone.
+    onStatus?.(
+      fromCache
+        ? "מקמפל OpenCV מהמטמון (עלול להיתקע 10–40 שנ׳)…"
+        : "מקמפל OpenCV אחרי הורדה (עלול להיתקע 10–40 שנ׳)…"
+    );
+    await yieldToUi();
     const raw = await injectAndWait(scriptUrl);
     const cv = patchCvConstants(raw);
     window.cv = cv;
@@ -106,6 +111,17 @@ async function resolveScriptUrl(onStatus) {
     fromCache: false,
     bytes: blob.size,
   };
+}
+
+/** Let the browser paint the “compiling” UI before WASM blocks the main thread. */
+function yieldToUi() {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setTimeout(resolve, 50);
+      });
+    });
+  });
 }
 
 function injectAndWait(scriptUrl) {

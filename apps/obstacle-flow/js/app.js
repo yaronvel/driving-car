@@ -1,17 +1,17 @@
-import { CarBle } from "./ble.js?v=1.1.5";
-import { ShortTts } from "./tts.js?v=1.1.5";
-import { CameraSource } from "./camera.js?v=1.1.5";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.1.5";
-import { FlowTracker } from "./flowTracker.js?v=1.1.5";
-import { FloorHomography } from "./homography.js?v=1.1.5";
-import { classifyTracks, meanFlow } from "./parallax.js?v=1.1.5";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.1.5";
-import { Navigator, NavState } from "./navigator.js?v=1.1.5";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.1.5";
-import { PerfManager } from "./perf.js?v=1.1.5";
-import { runBenchmark, downloadJson } from "./benchmark.js?v=1.1.5";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.1.5";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.1.5";
+import { CarBle } from "./ble.js?v=1.1.6";
+import { ShortTts } from "./tts.js?v=1.1.6";
+import { CameraSource } from "./camera.js?v=1.1.6";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.1.6";
+import { FlowTracker } from "./flowTracker.js?v=1.1.6";
+import { FloorHomography } from "./homography.js?v=1.1.6";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.1.6";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.1.6";
+import { Navigator, NavState } from "./navigator.js?v=1.1.6";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.1.6";
+import { PerfManager } from "./perf.js?v=1.1.6";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.1.6";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.1.6";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.1.6";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -19,7 +19,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js?v=1.1.5";
+} from "./config.js?v=1.1.6";
 import {
   horizonYRatio,
   floorRoi,
@@ -28,7 +28,7 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js?v=1.1.5";
+} from "./geometry.js?v=1.1.6";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -51,6 +51,7 @@ const els = {
   navPill: document.getElementById("nav-pill"),
   btnBle: document.getElementById("btn-ble"),
   btnHandheld: document.getElementById("btn-handheld"),
+  btnLoadCv: document.getElementById("btn-load-cv"),
   btnCam: document.getElementById("btn-cam"),
   btnFloor: document.getElementById("btn-floor"),
   btnLoop: document.getElementById("btn-loop"),
@@ -64,7 +65,12 @@ const els = {
   algoSelect: document.getElementById("algo-select"),
   testOut: document.getElementById("test-out"),
   calibStats: document.getElementById("calib-stats"),
+  cvOverlay: document.getElementById("cv-overlay"),
+  cvOverlayTitle: document.getElementById("cv-overlay-title"),
+  cvOverlayDetail: document.getElementById("cv-overlay-detail"),
 };
+
+let cvLoading = null;
 
 const calib = loadJson(STORAGE_CALIB, DEFAULT_CALIB);
 const params = loadJson(STORAGE_PARAMS, DEFAULT_PARAMS);
@@ -498,18 +504,74 @@ function loop() {
   });
 }
 
-function startLoop() {
+function showCvOverlay(title, detail) {
+  els.cvOverlay.hidden = false;
+  if (title) els.cvOverlayTitle.textContent = title;
+  if (detail) els.cvOverlayDetail.textContent = detail;
+}
+
+function hideCvOverlay() {
+  els.cvOverlay.hidden = true;
+}
+
+/** Lazy-load OpenCV only when the flow algorithm needs it. */
+async function ensureOpenCv() {
+  if (cv) return cv;
+  if (cvLoading) return cvLoading;
+
+  showCvOverlay(
+    "טוען OpenCV",
+    "ההורדה יכולה להיות מהמטמון. אחר כך קימפול WASM חוסם את המסך ל־10–40 שנ׳ באייפון — זה תקין, לא לסגור."
+  );
+  speak("טוען");
+
+  cvLoading = loadOpenCv((status) => {
+    setPill(els.cvPill, false, status.slice(0, 28));
+    els.cvOverlayTitle.textContent = status;
+    log(status);
+  })
+    .then(({ cv: c, fromCache, bytes }) => {
+      cv = c;
+      tracker = new FlowTracker(cv);
+      floorH = new FloorHomography(cv);
+      const mb = bytes ? ` ${(bytes / 1e6).toFixed(1)}MB` : "";
+      setPill(els.cvPill, true, fromCache ? "OpenCV מהמטמון" : "OpenCV מוכן");
+      log(`OpenCV ready (${fromCache ? "cache" : "downloaded"}${mb})`);
+      speak("מוכן");
+      if (els.btnLoadCv) els.btnLoadCv.textContent = "OpenCV מוכן";
+      return cv;
+    })
+    .catch((e) => {
+      setPill(els.cvPill, false, "OpenCV נכשל");
+      log(e.message);
+      params.algorithm = "legacy";
+      els.algoSelect.value = "legacy";
+      speak("רק צבע רצפה");
+      throw e;
+    })
+    .finally(() => {
+      cvLoading = null;
+      hideCvOverlay();
+    });
+
+  return cvLoading;
+}
+
+async function startLoop() {
   if (loopOn) return;
   if (!camera.ready) {
     speak("אין מצלמה");
     return;
   }
-  if (params.algorithm === "flow" && !cv) {
-    speak("אין OpenCV");
-    return;
-  }
   readParamsForm();
   readCalibForm();
+  if (params.algorithm === "flow") {
+    try {
+      await ensureOpenCv();
+    } catch {
+      return;
+    }
+  }
   loopOn = true;
   els.btnLoop.textContent = "עצור לולאה";
   speak("לולאה");
@@ -584,22 +646,34 @@ els.btnHandheld.addEventListener("click", async () => {
   tts.unlock();
   await enableHandheldMode(!params.handheldMode);
   if (params.handheldMode) {
-    // One-tap path: camera + floor init + debug loop, no car.
+    // Camera first (light). OpenCV only if flow algo — may freeze briefly.
     try {
       readCalibForm();
       await camera.start(params.facingMode || "environment");
       setPill(els.camPill, true, "מצלמה פעילה");
       els.btnLoop.disabled = false;
+      if (params.algorithm === "flow") {
+        await ensureOpenCv();
+      }
       navigator.startInit();
       floorH?.reset();
       tracker?.reset();
-      if (!loopOn) startLoop();
+      if (!loopOn) await startLoop();
       speak("לך לאט");
       log("handheld: camera + floor init + loop");
     } catch (e) {
       log(e.message);
-      speak("מצלמה נכשלה");
+      speak("נכשל");
     }
+  }
+});
+
+els.btnLoadCv.addEventListener("click", async () => {
+  tts.unlock();
+  try {
+    await ensureOpenCv();
+  } catch {
+    // logged inside ensureOpenCv
   }
 });
 
@@ -643,7 +717,7 @@ els.btnCam.addEventListener("click", async () => {
   }
 });
 
-els.btnFloor.addEventListener("click", () => {
+els.btnFloor.addEventListener("click", async () => {
   tts.unlock();
   navigator.startInit();
   floorH?.reset();
@@ -654,16 +728,16 @@ els.btnFloor.addEventListener("click", () => {
       ? "floor init — walk slowly forward holding the phone"
       : "floor init — move car slowly forward"
   );
-  if (!loopOn) startLoop();
+  if (!loopOn) await startLoop();
 });
 
-els.btnLoop.addEventListener("click", () => {
+els.btnLoop.addEventListener("click", async () => {
   tts.unlock();
   readParamsForm();
   if (loopOn) {
     stopLoop();
     speak("עצר");
-  } else startLoop();
+  } else await startLoop();
 });
 
 els.btnStop.addEventListener("click", () => {
@@ -741,8 +815,14 @@ document.getElementById("btn-export").addEventListener("click", () => {
 });
 
 document.getElementById("btn-bench").addEventListener("click", async () => {
-  if (!camera.ready || !cv) {
-    els.testOut.textContent = "צריך מצלמה ו-OpenCV";
+  if (!camera.ready) {
+    els.testOut.textContent = "צריך מצלמה";
+    return;
+  }
+  try {
+    await ensureOpenCv();
+  } catch {
+    els.testOut.textContent = "OpenCV נכשל";
     return;
   }
   stopLoop();
@@ -830,29 +910,10 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.1.5 — OpenCV constants patched; cache-busted modules");
+log("Obstacle Flow v1.1.6 — OpenCV נטען רק בלחיצה (WASM כבד באייפון)");
 updateHandheldUi();
-setPill(els.cvPill, false, "OpenCV…");
+setPill(els.cvPill, false, "OpenCV לא נטען");
+if (els.btnLoadCv) els.btnLoadCv.textContent = "טען OpenCV (כבד)";
 
 void registerOpenCvServiceWorker();
-
-loadOpenCv((status) => {
-  setPill(els.cvPill, false, status.slice(0, 28));
-  log(status);
-})
-  .then(({ cv: c, fromCache, bytes }) => {
-    cv = c;
-    tracker = new FlowTracker(cv);
-    floorH = new FloorHomography(cv);
-    const mb = bytes ? ` ${(bytes / 1e6).toFixed(1)}MB` : "";
-    setPill(els.cvPill, true, fromCache ? "OpenCV מהמטמון" : "OpenCV מוכן");
-    log(`OpenCV ready (${fromCache ? "cache" : "downloaded"}${mb})`);
-    speak(fromCache ? "מהמטמון" : "מוכן");
-  })
-  .catch((e) => {
-    setPill(els.cvPill, false, "OpenCV נכשל");
-    log(e.message);
-    params.algorithm = "legacy";
-    els.algoSelect.value = "legacy";
-    speak("רק צבע רצפה");
-  });
+// Do NOT auto-load OpenCV on boot — WASM compile freezes iPhone X for a long time.

@@ -183,3 +183,33 @@ body {
   direction: ltr;
   text-align: left;
 }
+
+.cv-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  background: rgba(5, 8, 12, 0.82);
+  padding: 1rem;
+}
+.cv-overlay[hidden] { display: none !important; }
+.cv-overlay-card {
+  max-width: 22rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 1.1rem 1.2rem;
+  text-align: center;
+}
+.cv-overlay-card p { margin: 0.4rem 0 0; }
+.cv-spinner {
+  width: 2rem;
+  height: 2rem;
+  margin: 0 auto 0.6rem;
+  border: 3px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
