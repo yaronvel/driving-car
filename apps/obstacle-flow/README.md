@@ -42,7 +42,7 @@ On the car, turn handheld off, connect BLE, then enable **אפשר נהיגה א
 - No neural nets, LiDAR, or stereo depth — same-color obstacles are found only via motion parallax.
 - Upward selfie mount often shows little floor; calibrate pitch / tilt the mount down.
 - iPhone X + Bluefy may need adaptive downgrades (80/50 features, 240×180).
-- OpenCV.js is loaded from `docs.opencv.org` CDN; first load is large.
+- OpenCV.js (~10MB) is downloaded **once** from jsDelivr, stored in the browser Cache API (and a service worker), then loaded from cache on later visits.
 - This README does **not** claim physical validation on a specific iPhone run.
 
 ## BLE

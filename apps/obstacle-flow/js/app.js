@@ -1,7 +1,7 @@
 import { CarBle } from "./ble.js";
 import { ShortTts } from "./tts.js";
 import { CameraSource } from "./camera.js";
-import { loadOpenCv } from "./opencvLoader.js";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js";
 import { FlowTracker } from "./flowTracker.js";
 import { FloorHomography } from "./homography.js";
 import { classifyTracks, meanFlow } from "./parallax.js";
@@ -830,17 +830,24 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.1.0 — הליכה ידנית כברירת מחדל (בלי רכב)");
+log("Obstacle Flow v1.1.3 — OpenCV נשמר במטמון אחרי הורדה ראשונה");
 updateHandheldUi();
+setPill(els.cvPill, false, "OpenCV…");
 
-loadOpenCv()
-  .then((c) => {
+void registerOpenCvServiceWorker();
+
+loadOpenCv((status) => {
+  setPill(els.cvPill, false, status.slice(0, 28));
+  log(status);
+})
+  .then(({ cv: c, fromCache, bytes }) => {
     cv = c;
     tracker = new FlowTracker(cv);
     floorH = new FloorHomography(cv);
-    setPill(els.cvPill, true, "OpenCV מוכן");
-    log("OpenCV ready");
-    speak("מוכן");
+    const mb = bytes ? ` ${(bytes / 1e6).toFixed(1)}MB` : "";
+    setPill(els.cvPill, true, fromCache ? "OpenCV מהמטמון" : "OpenCV מוכן");
+    log(`OpenCV ready (${fromCache ? "cache" : "downloaded"}${mb})`);
+    speak(fromCache ? "מהמטמון" : "מוכן");
   })
   .catch((e) => {
     setPill(els.cvPill, false, "OpenCV נכשל");
