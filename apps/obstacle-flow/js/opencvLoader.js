@@ -1,16 +1,16 @@
 /**
- * Load OpenCV.js from a stable same-origin URL (vendor/opencv.js).
+ * Load OpenCV.js (Android + iOS).
  *
- * techstark/opencv builds expose a Module with a broken `.then` that returns
- * itself — `await cv` / `Promise.resolve(cv)` can hang forever even after
- * WASM is ready. Always detect readiness via `cv.Mat` or onRuntimeInitialized.
+ * Vendor build uses a separate opencv_js.wasm (faster than embedded base64).
+ * Never `await window.cv` — Module.then is a broken thenable on this build.
  */
 
 export const OPENCV_LOCAL = new URL("../vendor/opencv.js", import.meta.url).href;
+export const OPENCV_WASM = new URL("../vendor/opencv_js.wasm", import.meta.url).href;
 export const OPENCV_CDN =
   "https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js";
 
-const CACHE_NAME = "obstacle-flow-opencv-vendor-v1";
+const CACHE_NAME = "obstacle-flow-opencv-vendor-v3";
 
 const REQUIRED_FNS = [
   "Mat",
@@ -32,7 +32,6 @@ export function patchCvConstants(cv) {
     cv.COLOR_RGBA2GRAY = cv.COLOR_RGB2GRAY;
   }
   if (cv.COLOR_RGBA2GRAY == null) cv.COLOR_RGBA2GRAY = 11;
-  // Prevent accidental await hangs elsewhere.
   try {
     if (typeof cv.then === "function") delete cv.then;
   } catch {
@@ -57,16 +56,24 @@ export function loadOpenCv(onStatus) {
       return { cv, fromCache: true, source: "memory" };
     }
 
-    onStatus?.("טוען קובץ OpenCV…");
+    // Absolute WASM URL — works even when document.currentScript is null (some WebViews).
+    self.__OPENCV_WASM_URL = OPENCV_WASM;
+
+    onStatus?.("טוען OpenCV (JS + WASM)…");
     await yieldToUi();
 
     const t0 = performance.now();
+    // Warm HTTP/SW cache for wasm before script instantiate (Android + iOS).
+    onStatus?.("מוריד WASM…");
+    await prefetch(OPENCV_WASM).catch(() => {});
+
     let cv;
     try {
-      cv = await injectAndWait(OPENCV_LOCAL, onStatus);
+      cv = await injectAndWait(OPENCV_LOCAL, onStatus, { useWasmUrl: true });
     } catch (e) {
       onStatus?.(`מקומי נכשל (${e.message}) — CDN…`);
-      cv = await injectAndWait(OPENCV_CDN, onStatus);
+      delete self.__OPENCV_WASM_URL;
+      cv = await injectAndWait(OPENCV_CDN, onStatus, { useWasmUrl: false });
     }
 
     cv = patchCvConstants(cv);
@@ -74,7 +81,7 @@ export function loadOpenCv(onStatus) {
     assertFns(cv);
     const sec = ((performance.now() - t0) / 1000).toFixed(1);
     onStatus?.(`OpenCV מוכן אחרי ${sec} שנ׳`);
-    void warmCache(OPENCV_LOCAL);
+    void warmCache([OPENCV_LOCAL, OPENCV_WASM]);
     return { cv, fromCache: false, source: "script", seconds: Number(sec) };
   })();
   return loadPromise;
@@ -93,13 +100,24 @@ function assertFns(cv) {
   }
 }
 
-async function warmCache(scriptUrl) {
+async function prefetch(url) {
+  const res = await fetch(url, { cache: "force-cache" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  // Touch body so the response is fully cached.
+  await res.arrayBuffer();
+}
+
+async function warmCache(urls) {
   if (!("caches" in window)) return;
   try {
     const cache = await caches.open(CACHE_NAME);
-    if (await cache.match(scriptUrl)) return;
-    const res = await fetch(scriptUrl, { cache: "force-cache" });
-    if (res.ok) await cache.put(scriptUrl, res.clone());
+    await Promise.all(
+      urls.map(async (url) => {
+        if (await cache.match(url)) return;
+        const res = await fetch(url, { cache: "force-cache" });
+        if (res.ok) await cache.put(url, res.clone());
+      })
+    );
   } catch {
     // ignore
   }
@@ -113,13 +131,11 @@ function yieldToUi() {
   });
 }
 
-/**
- * Wait until cv.Mat exists. Never `await cv` — Module.then is unsafe.
- */
 function waitForMat(timeoutMs, onStatus) {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
     let settled = false;
+    let lastSpeak = 0;
 
     const finish = (cv) => {
       if (settled) return;
@@ -166,32 +182,37 @@ function waitForMat(timeoutMs, onStatus) {
         finish(cv);
         return;
       }
-      // Factory may assign a thenable Module before Mat appears.
       if (cv && typeof cv === "object") hookRuntime(cv);
 
       const sec = Math.round((Date.now() - t0) / 1000);
       if (sec > 0 && sec % 2 === 0) {
-        onStatus?.(
-          cv
-            ? `מאתחל OpenCV… ${sec} שנ׳ (מחכה ל־Mat)`
-            : `ממתין לסקריפט… ${sec} שנ׳`
-        );
+        const detail = !cv
+          ? "אין window.cv"
+          : typeof cv.Mat === "function"
+            ? "Mat מוכן"
+            : `cv=${typeof cv}, run=${cv.calledRun ? "yes" : "no"}`;
+        onStatus?.(`מאתחל WASM… ${sec} שנ׳ (${detail})`);
+      }
+      // Reminder every 30s — Android and iOS can both take a while on first compile.
+      if (sec >= 30 && sec - lastSpeak >= 30) {
+        lastSpeak = sec;
+        onStatus?.(`עדיין מאתחל WASM… ${sec} שנ׳ — להשאיר את הלשונית פתוחה`);
       }
     }, 100);
 
     const timer = setTimeout(() => {
+      const cv = window.cv;
       fail(
         new Error(
-          "פסק זמן בטעינת OpenCV. נסה שוב או עבור לאלגוריתם 'צבע רצפה'."
+          `פסק זמן OpenCV אחרי ${Math.round(timeoutMs / 1000)} שנ׳ (cv=${typeof cv}, Mat=${typeof cv?.Mat}). נסה שוב או אלגוריתם צבע רצפה.`
         )
       );
     }, timeoutMs);
   });
 }
 
-function injectAndWait(scriptUrl, onStatus) {
+function injectAndWait(scriptUrl, onStatus, { useWasmUrl }) {
   return new Promise((resolve, reject) => {
-    // Already injected?
     if (isCvReady(window.cv)) {
       resolve(window.cv);
       return;
@@ -201,17 +222,18 @@ function injectAndWait(scriptUrl, onStatus) {
       return;
     }
 
-    onStatus?.("מוריד/מריץ את קובץ OpenCV…");
+    if (useWasmUrl) self.__OPENCV_WASM_URL = OPENCV_WASM;
+    onStatus?.("מריץ opencv.js…");
     const s = document.createElement("script");
-    s.async = true;
+    // Non-async so document.currentScript is reliable during eval on more WebViews.
+    s.async = false;
     s.src = scriptUrl;
     s.dataset.opencvSrc = scriptUrl;
     s.onload = () => {
-      onStatus?.("הקובץ רץ — ממתין לאתחול WASM…");
-      // Do not await window.cv (broken thenable). Poll Mat instead.
+      onStatus?.("JS נטען — ממתין ל־WASM (Android/iOS)…");
       waitForMat(180000, onStatus).then(resolve).catch(reject);
     };
-    s.onerror = () => reject(new Error("טעינת קובץ OpenCV נכשלה"));
+    s.onerror = () => reject(new Error("טעינת opencv.js נכשלה"));
     document.head.appendChild(s);
   });
 }

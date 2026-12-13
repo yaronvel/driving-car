@@ -1,5 +1,5 @@
-/* Cache-first for same-origin OpenCV vendor + CDN fallback URL. */
-const CACHE = "obstacle-flow-shell-v2";
+/* Cache-first for same-origin OpenCV JS + WASM (Android + iOS). */
+const CACHE = "obstacle-flow-shell-v3";
 const OPENCV_CDN =
   "https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js";
 
@@ -7,13 +7,15 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE);
-      // Prefetch same-origin vendor if present.
-      try {
-        const local = new URL("vendor/opencv.js", self.registration.scope).href;
-        const res = await fetch(local);
-        if (res.ok) await cache.put(local, res.clone());
-      } catch {
-        // ignore
+      const base = self.registration.scope;
+      for (const rel of ["vendor/opencv.js", "vendor/opencv_js.wasm"]) {
+        try {
+          const url = new URL(rel, base).href;
+          const res = await fetch(url);
+          if (res.ok) await cache.put(url, res.clone());
+        } catch {
+          // ignore
+        }
       }
       await self.skipWaiting();
     })()
@@ -21,13 +23,25 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((k) => k.startsWith("obstacle-flow-shell-") && k !== CACHE)
+          .map((k) => caches.delete(k))
+      );
+      await self.clients.claim();
+    })()
+  );
 });
 
 self.addEventListener("fetch", (event) => {
   const url = event.request.url;
   const isOpenCv =
     url.includes("/vendor/opencv.js") ||
+    url.includes("/vendor/opencv_js.wasm") ||
+    url.includes("opencv_js.wasm") ||
     url.includes("opencv.js") ||
     url.includes("@techstark/opencv-js");
   if (!isOpenCv) return;
@@ -37,7 +51,6 @@ self.addEventListener("fetch", (event) => {
       const cache = await caches.open(CACHE);
       const hit = await cache.match(event.request);
       if (hit) return hit;
-      // Also try matching without query string
       const hit2 = await cache.match(url.split("?")[0]);
       if (hit2) return hit2;
       const res = await fetch(event.request);
