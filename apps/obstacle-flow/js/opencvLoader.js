@@ -1,8 +1,9 @@
 /**
  * Load OpenCV.js (Android + iOS).
  *
- * Vendor build uses a separate opencv_js.wasm (faster than embedded base64).
- * Never `await window.cv` — Module.then is a broken thenable on this build.
+ * Prefetch WASM bytes and pass Module.wasmBinary so WebViews don't depend on
+ * locateFile / second fetch (a common hang after "JS loaded").
+ * Never `await window.cv` — Module.then is unsafe on this build.
  */
 
 export const OPENCV_LOCAL = new URL("../vendor/opencv.js", import.meta.url).href;
@@ -10,7 +11,9 @@ export const OPENCV_WASM = new URL("../vendor/opencv_js.wasm", import.meta.url).
 export const OPENCV_CDN =
   "https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js";
 
-const CACHE_NAME = "obstacle-flow-opencv-vendor-v3";
+const CACHE_NAME = "obstacle-flow-opencv-vendor-v4";
+const LOCAL_WAIT_MS = 60000;
+const CDN_WAIT_MS = 120000;
 
 const REQUIRED_FNS = [
   "Mat",
@@ -50,41 +53,117 @@ let loadPromise = null;
 export function loadOpenCv(onStatus) {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
-    if (isCvReady(window.cv)) {
-      const cv = patchCvConstants(window.cv);
-      assertFns(cv);
-      return { cv, fromCache: true, source: "memory" };
-    }
-
-    // Absolute WASM URL — works even when document.currentScript is null (some WebViews).
-    self.__OPENCV_WASM_URL = OPENCV_WASM;
-
-    onStatus?.("טוען OpenCV (JS + WASM)…");
-    await yieldToUi();
-
-    const t0 = performance.now();
-    // Warm HTTP/SW cache for wasm before script instantiate (Android + iOS).
-    onStatus?.("מוריד WASM…");
-    await prefetch(OPENCV_WASM).catch(() => {});
-
-    let cv;
     try {
-      cv = await injectAndWait(OPENCV_LOCAL, onStatus, { useWasmUrl: true });
-    } catch (e) {
-      onStatus?.(`מקומי נכשל (${e.message}) — CDN…`);
-      delete self.__OPENCV_WASM_URL;
-      cv = await injectAndWait(OPENCV_CDN, onStatus, { useWasmUrl: false });
-    }
+      if (isCvReady(window.cv)) {
+        const cv = patchCvConstants(window.cv);
+        assertFns(cv);
+        return { cv, fromCache: true, source: "memory", seconds: 0 };
+      }
 
-    cv = patchCvConstants(cv);
-    window.cv = cv;
-    assertFns(cv);
-    const sec = ((performance.now() - t0) / 1000).toFixed(1);
-    onStatus?.(`OpenCV מוכן אחרי ${sec} שנ׳`);
-    void warmCache([OPENCV_LOCAL, OPENCV_WASM]);
-    return { cv, fromCache: false, source: "script", seconds: Number(sec) };
+      const t0 = performance.now();
+      onStatus?.("OpenCV: מתחיל…");
+
+      let cv;
+      try {
+        cv = await loadLocal(onStatus);
+      } catch (e) {
+        onStatus?.(`מקומי נכשל: ${e.message}`);
+        onStatus?.("מנסה CDN (WASM בתוך הקובץ)…");
+        clearInjectedScripts();
+        cv = await loadCdn(onStatus);
+      }
+
+      cv = patchCvConstants(cv);
+      window.cv = cv;
+      assertFns(cv);
+      const sec = ((performance.now() - t0) / 1000).toFixed(1);
+      onStatus?.(`OpenCV מוכן אחרי ${sec} שנ׳`);
+      return { cv, fromCache: false, source: "script", seconds: Number(sec) };
+    } catch (e) {
+      loadPromise = null; // allow retry
+      throw e;
+    }
   })();
   return loadPromise;
+}
+
+async function loadLocal(onStatus) {
+  onStatus?.(`OpenCV: מוריד WASM…`);
+  const wasmBinary = await fetchWasm(OPENCV_WASM, onStatus);
+
+  self.__OPENCV_WASM_URL = OPENCV_WASM;
+  self.__OPENCV_MODULE = {
+    wasmBinary,
+    locateFile(path) {
+      if (/\.wasm$/i.test(path)) return OPENCV_WASM;
+      return path;
+    },
+    onAbort(what) {
+      self.__OPENCV_LAST_ABORT = String(what);
+      onStatus?.(`OpenCV abort: ${String(what).slice(0, 80)}`);
+    },
+    printErr(text) {
+      const t = String(text || "");
+      if (/error|fail|abort|exception/i.test(t)) {
+        onStatus?.(`OpenCV: ${t.slice(0, 100)}`);
+      }
+    },
+  };
+
+  onStatus?.("OpenCV: מריץ JS עם WASM בזיכרון…");
+  await injectScript(OPENCV_LOCAL);
+  onStatus?.("OpenCV: JS רץ — מחכה ל־Mat…");
+  return waitForMat(LOCAL_WAIT_MS, onStatus);
+}
+
+async function loadCdn(onStatus) {
+  delete self.__OPENCV_WASM_URL;
+  delete self.__OPENCV_MODULE;
+  onStatus?.("OpenCV: מוריד CDN…");
+  await injectScript(OPENCV_CDN);
+  onStatus?.("OpenCV: CDN JS רץ — מחכה ל־Mat…");
+  return waitForMat(CDN_WAIT_MS, onStatus);
+}
+
+async function fetchWasm(url, onStatus) {
+  const t0 = Date.now();
+  const res = await fetch(url, { cache: "default" });
+  if (!res.ok) throw new Error(`WASM HTTP ${res.status} @ ${url.split("/").pop()}`);
+
+  const len = Number(res.headers.get("content-length") || 0);
+  if (!res.body || !len || !res.body.getReader) {
+    const buf = await res.arrayBuffer();
+    onStatus?.(`OpenCV: WASM הורד (${(buf.byteLength / 1e6).toFixed(1)}MB)`);
+    return new Uint8Array(buf);
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    const sec = Math.round((Date.now() - t0) / 1000);
+    const pct = Math.min(100, Math.round((received / len) * 100));
+    if (sec % 1 === 0) {
+      onStatus?.(
+        `OpenCV: מוריד WASM ${pct}% (${(received / 1e6).toFixed(1)}/${(len / 1e6).toFixed(1)}MB)`
+      );
+    }
+  }
+  const out = new Uint8Array(received);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  onStatus?.(`OpenCV: WASM הורד (${(out.byteLength / 1e6).toFixed(1)}MB)`);
+  if (out.byteLength < 1_000_000) {
+    throw new Error(`WASM קטן מדי (${out.byteLength}B) — כנראה קובץ שגוי`);
+  }
+  return out;
 }
 
 function isCvReady(cv) {
@@ -100,34 +179,33 @@ function assertFns(cv) {
   }
 }
 
-async function prefetch(url) {
-  const res = await fetch(url, { cache: "force-cache" });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  // Touch body so the response is fully cached.
-  await res.arrayBuffer();
-}
-
-async function warmCache(urls) {
-  if (!("caches" in window)) return;
+function clearInjectedScripts() {
+  document
+    .querySelectorAll("script[data-opencv-src]")
+    .forEach((el) => el.remove());
   try {
-    const cache = await caches.open(CACHE_NAME);
-    await Promise.all(
-      urls.map(async (url) => {
-        if (await cache.match(url)) return;
-        const res = await fetch(url, { cache: "force-cache" });
-        if (res.ok) await cache.put(url, res.clone());
-      })
-    );
+    delete window.cv;
   } catch {
-    // ignore
+    window.cv = undefined;
   }
 }
 
-function yieldToUi() {
-  return new Promise((resolve) => {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => setTimeout(resolve, 40));
-    });
+function injectScript(scriptUrl) {
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector(
+      `script[data-opencv-src="${scriptUrl}"]`
+    );
+    if (existing) {
+      resolve();
+      return;
+    }
+    const s = document.createElement("script");
+    s.async = false;
+    s.src = scriptUrl;
+    s.dataset.opencvSrc = scriptUrl;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`טעינת סקריפט נכשלה: ${scriptUrl.split("/").pop()}`));
+    document.head.appendChild(s);
   });
 }
 
@@ -135,7 +213,6 @@ function waitForMat(timeoutMs, onStatus) {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
     let settled = false;
-    let lastSpeak = 0;
 
     const finish = (cv) => {
       if (settled) return;
@@ -152,89 +229,56 @@ function waitForMat(timeoutMs, onStatus) {
       reject(err);
     };
 
-    const hookRuntime = (cv) => {
-      if (!cv || typeof cv !== "object") return;
-      try {
-        const prev = cv.onRuntimeInitialized;
-        cv.onRuntimeInitialized = function onReady() {
-          try {
-            prev?.call?.(cv);
-          } catch {
-            // ignore
-          }
-          if (isCvReady(cv)) finish(cv);
-          else if (isCvReady(window.cv)) finish(window.cv);
-        };
-      } catch {
-        // ignore
-      }
-    };
-
     if (isCvReady(window.cv)) {
       finish(window.cv);
       return;
     }
-    hookRuntime(window.cv);
+
+    // Prefer Module hook if present.
+    const mod = window.cv;
+    if (mod && typeof mod === "object") {
+      const prev = mod.onRuntimeInitialized;
+      mod.onRuntimeInitialized = function () {
+        try {
+          prev?.call?.(mod);
+        } catch {
+          // ignore
+        }
+        if (isCvReady(mod)) finish(mod);
+        else if (isCvReady(window.cv)) finish(window.cv);
+      };
+    }
 
     const poll = setInterval(() => {
-      const cv = window.cv;
-      if (isCvReady(cv)) {
-        finish(cv);
+      if (isCvReady(window.cv)) {
+        finish(window.cv);
         return;
       }
-      if (cv && typeof cv === "object") hookRuntime(cv);
-
       const sec = Math.round((Date.now() - t0) / 1000);
-      if (sec > 0 && sec % 2 === 0) {
-        const detail = !cv
-          ? "אין window.cv"
-          : typeof cv.Mat === "function"
-            ? "Mat מוכן"
-            : `cv=${typeof cv}, run=${cv.calledRun ? "yes" : "no"}`;
-        onStatus?.(`מאתחל WASM… ${sec} שנ׳ (${detail})`);
+      const cv = window.cv;
+      const abort = self.__OPENCV_LAST_ABORT;
+      if (abort) {
+        fail(new Error(`WASM abort: ${abort}`));
+        return;
       }
-      // Reminder every 30s — Android and iOS can both take a while on first compile.
-      if (sec >= 30 && sec - lastSpeak >= 30) {
-        lastSpeak = sec;
-        onStatus?.(`עדיין מאתחל WASM… ${sec} שנ׳ — להשאיר את הלשונית פתוחה`);
-      }
-    }, 100);
+      const detail = !cv
+        ? "אין cv עדיין"
+        : `cv=${typeof cv} Mat=${typeof cv.Mat} run=${cv.calledRun ? "1" : "0"}`;
+      // Same text → overlay + log stay in sync.
+      onStatus?.(`OpenCV: ממתין ל־Mat… ${sec}s | ${detail}`);
+    }, 500);
 
     const timer = setTimeout(() => {
       const cv = window.cv;
+      const abort = self.__OPENCV_LAST_ABORT;
       fail(
         new Error(
-          `פסק זמן OpenCV אחרי ${Math.round(timeoutMs / 1000)} שנ׳ (cv=${typeof cv}, Mat=${typeof cv?.Mat}). נסה שוב או אלגוריתם צבע רצפה.`
+          abort
+            ? `WASM abort: ${abort}`
+            : `פסק זמן אחרי ${Math.round(timeoutMs / 1000)}s (cv=${typeof cv}, Mat=${typeof cv?.Mat}, run=${cv?.calledRun ? 1 : 0})`
         )
       );
     }, timeoutMs);
-  });
-}
-
-function injectAndWait(scriptUrl, onStatus, { useWasmUrl }) {
-  return new Promise((resolve, reject) => {
-    if (isCvReady(window.cv)) {
-      resolve(window.cv);
-      return;
-    }
-    if (document.querySelector(`script[data-opencv-src="${scriptUrl}"]`)) {
-      waitForMat(180000, onStatus).then(resolve).catch(reject);
-      return;
-    }
-
-    if (useWasmUrl) self.__OPENCV_WASM_URL = OPENCV_WASM;
-    onStatus?.("מריץ opencv.js…");
-    const s = document.createElement("script");
-    // Non-async so document.currentScript is reliable during eval on more WebViews.
-    s.async = false;
-    s.src = scriptUrl;
-    s.dataset.opencvSrc = scriptUrl;
-    s.onload = () => {
-      onStatus?.("JS נטען — ממתין ל־WASM (Android/iOS)…");
-      waitForMat(180000, onStatus).then(resolve).catch(reject);
-    };
-    s.onerror = () => reject(new Error("טעינת opencv.js נכשלה"));
-    document.head.appendChild(s);
   });
 }
 
