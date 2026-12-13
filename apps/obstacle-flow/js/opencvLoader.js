@@ -1,16 +1,15 @@
 /**
  * Load OpenCV.js (Android + iOS).
  *
- * - Prefetch WASM bytes
- * - Prefer compile in a Worker, then instantiateWasm on main (keeps UI alive during compile)
- * - Fall back to Module.wasmBinary on main if Worker module transfer fails
- * - Do NOT fall back to the CDN embedded build — it freezes mobile for minutes
+ * Compile WASM in a Worker, then instantiate on the main thread via
+ * Module.instantiateWasm. No CDN / no main-thread compile-from-bytes
+ * (those freeze Android so timers stop at 0s).
  */
 
 export const OPENCV_LOCAL = new URL("../vendor/opencv.js", import.meta.url).href;
 export const OPENCV_WASM = new URL("../vendor/opencv_js.wasm", import.meta.url).href;
 
-const WAIT_MS = 30000;
+const WAIT_MS = 40000;
 
 const REQUIRED_FNS = [
   "Mat",
@@ -59,113 +58,99 @@ export function loadOpenCv(onStatus) {
 
       const t0 = performance.now();
       onStatus?.("OpenCV: מתחיל…");
-
       onStatus?.("OpenCV: מוריד WASM…");
       const wasmBinary = await fetchWasm(OPENCV_WASM, onStatus);
 
-      let cv = null;
-      let lastErr = null;
+      onStatus?.("OpenCV: מקמפל ב־Worker…");
+      const compiled = await compileWasmInWorker(wasmBinary, onStatus);
 
-      // Attempt 1: Worker compile + instantiateWasm (UI stays responsive during compile)
-      try {
-        onStatus?.("OpenCV: מקמפל ב־Worker…");
-        const compiled = await compileWasmInWorker(wasmBinary, onStatus);
-        cv = await bootWithModule(compiled, onStatus);
-      } catch (e) {
-        lastErr = e;
-        onStatus?.(`נסיוך Worker נכשל: ${e.message}`);
-        clearRuntime();
-      }
-
-      // Attempt 2: wasmBinary on main (may hitch briefly; no CDN — CDN freezes phones)
-      if (!cv) {
-        onStatus?.("OpenCV: נסיון 2 — wasmBinary בזיכרון…");
-        try {
-          cv = await bootWithBinary(wasmBinary, onStatus);
-        } catch (e) {
-          lastErr = e;
-          clearRuntime();
-        }
-      }
-
-      if (!cv) {
-        throw new Error(
-          lastErr?.message ||
-            "OpenCV לא עלה במכשיר הזה. עבור לאלגוריתם צבע רצפה."
-        );
-      }
-
-      cv = patchCvConstants(cv);
+      onStatus?.("OpenCV: instantiate + טעינת JS…");
+      const cvRaw = await bootWithCompiledModule(compiled, onStatus);
+      const cv = patchCvConstants(cvRaw);
       window.cv = cv;
       assertFns(cv);
+
       const sec = ((performance.now() - t0) / 1000).toFixed(1);
       onStatus?.(`OpenCV מוכן אחרי ${sec} שנ׳`);
       return { cv, fromCache: false, source: "local", seconds: Number(sec) };
     } catch (e) {
       loadPromise = null;
+      clearRuntime();
       throw e;
     }
   })();
   return loadPromise;
 }
 
-function makeAbortHandlers(onStatus) {
-  self.__OPENCV_LAST_ABORT = "";
-  return {
-    onAbort(what) {
-      self.__OPENCV_LAST_ABORT = String(what);
-      onStatus?.(`OpenCV abort: ${String(what).slice(0, 100)}`);
-    },
-    printErr(text) {
-      const t = String(text || "");
-      if (/error|fail|abort|exception/i.test(t)) {
-        onStatus?.(`OpenCV err: ${t.slice(0, 100)}`);
-      }
-    },
-  };
+/**
+ * Android WebViews disagree on instantiate() return shape:
+ * sometimes { instance, module }, sometimes the Instance itself.
+ */
+function wasmInstanceFrom(result) {
+  if (!result) return null;
+  if (result.exports) return result; // already an Instance
+  if (result.instance?.exports) return result.instance;
+  return null;
 }
 
-async function bootWithModule(compiledModule, onStatus) {
-  self.__OPENCV_MODULE = {
-    ...makeAbortHandlers(onStatus),
-    instantiateWasm(imports, receiveInstance) {
-      WebAssembly.instantiate(compiledModule, imports)
-        .then((result) => {
-          // Older emscripten expects (instance); module arg optional.
-          receiveInstance(result.instance, compiledModule);
-        })
-        .catch((err) => {
-          self.__OPENCV_LAST_ABORT = String(err);
-          onStatus?.(`instantiate: ${String(err).slice(0, 100)}`);
-        });
-      // Important: falsy = async instantiate (empty {} was assigned to Module.asm too early on some builds)
-      return false;
-    },
-  };
-  onStatus?.("OpenCV: מריץ JS (מודול מוכן)…");
-  await injectScript(OPENCV_LOCAL);
-  return waitForMat(WAIT_MS, onStatus);
-}
+function bootWithCompiledModule(compiledModule, onStatus) {
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    const fail = (err) => {
+      if (finished) return;
+      finished = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+    const ok = (cv) => {
+      if (finished) return;
+      finished = true;
+      resolve(cv);
+    };
 
-async function bootWithBinary(wasmBinary, onStatus) {
-  self.__OPENCV_MODULE = {
-    ...makeAbortHandlers(onStatus),
-    wasmBinary,
-    instantiateWasm(imports, receiveInstance) {
-      WebAssembly.instantiate(wasmBinary, imports)
-        .then((result) => {
-          receiveInstance(result.instance, result.module);
-        })
-        .catch((err) => {
-          self.__OPENCV_LAST_ABORT = String(err);
-          onStatus?.(`instantiate: ${String(err).slice(0, 100)}`);
-        });
-      return false;
-    },
-  };
-  onStatus?.("OpenCV: מריץ JS… אם מונה השניות לא זז — המסך קפוא, סגור לשונית");
-  await injectScript(OPENCV_LOCAL);
-  return waitForMat(WAIT_MS, onStatus);
+    self.__OPENCV_LAST_ABORT = "";
+    self.__OPENCV_MODULE = {
+      onAbort(what) {
+        self.__OPENCV_LAST_ABORT = String(what);
+        onStatus?.(`OpenCV abort: ${String(what).slice(0, 100)}`);
+        fail(new Error(String(what)));
+      },
+      printErr(text) {
+        const t = String(text || "");
+        if (/error|fail|abort|exception/i.test(t)) {
+          onStatus?.(`OpenCV err: ${t.slice(0, 100)}`);
+        }
+      },
+      instantiateWasm(imports, receiveInstance) {
+        WebAssembly.instantiate(compiledModule, imports)
+          .then((result) => {
+            const instance = wasmInstanceFrom(result);
+            if (!instance) {
+              fail(
+                new Error(
+                  "instantiate לא החזיר instance (WebView). נסה דפדפן אחר או צבע רצפה."
+                )
+              );
+              return;
+            }
+            try {
+              // One-arg form is safest across emscripten builds.
+              receiveInstance(instance);
+            } catch (e) {
+              fail(e);
+            }
+          })
+          .catch((err) => fail(err));
+        // Empty object = async instantiate for this OpenCV/emscripten build.
+        // (Returning false left Module.asm falsy and broke init on some devices.)
+        return {};
+      },
+    };
+
+    injectScript(OPENCV_LOCAL)
+      .then(() => waitForMat(WAIT_MS, onStatus))
+      .then(ok)
+      .catch(fail);
+  });
 }
 
 function compileWasmInWorker(wasmBinary, onStatus) {
@@ -182,20 +167,24 @@ function compileWasmInWorker(wasmBinary, onStatus) {
     `;
     let worker;
     try {
-      worker = new Worker(URL.createObjectURL(new Blob([source], { type: "application/javascript" })));
+      worker = new Worker(
+        URL.createObjectURL(new Blob([source], { type: "application/javascript" }))
+      );
     } catch (e) {
-      reject(new Error("Worker לא זמין במכשיר"));
+      reject(new Error("Worker לא זמין במכשיר הזה"));
       return;
     }
 
     const t0 = Date.now();
     const iv = setInterval(() => {
-      onStatus?.(`OpenCV: מקמפל ב־Worker… ${Math.round((Date.now() - t0) / 1000)}s`);
+      onStatus?.(
+        `OpenCV: מקמפל ב־Worker… ${Math.round((Date.now() - t0) / 1000)}s`
+      );
     }, 400);
 
     const to = setTimeout(() => {
       cleanup();
-      reject(new Error("פסק זמן קימפול Worker"));
+      reject(new Error("פסק זמן קימפול Worker (90s)"));
     }, 90000);
 
     const cleanup = () => {
@@ -223,7 +212,7 @@ function compileWasmInWorker(wasmBinary, onStatus) {
       worker.postMessage(copy.buffer, [copy.buffer]);
     } catch (e) {
       cleanup();
-      reject(new Error("העברת WASM ל־Worker נכשלה (WebView)"));
+      reject(new Error("העברת WASM ל־Worker נכשלה"));
     }
   });
 }
@@ -259,7 +248,9 @@ async function fetchWasm(url, onStatus) {
     offset += c.length;
   }
   onStatus?.(`OpenCV: WASM הורד (${(out.byteLength / 1e6).toFixed(1)}MB)`);
-  if (out.byteLength < 1_000_000) throw new Error(`WASM קטן מדי (${out.byteLength}B)`);
+  if (out.byteLength < 1_000_000) {
+    throw new Error(`WASM קטן מדי (${out.byteLength}B)`);
+  }
   return out;
 }
 
@@ -291,7 +282,6 @@ function clearRuntime() {
 
 function injectScript(scriptUrl) {
   return new Promise((resolve, reject) => {
-    // Always fresh tag for retries
     document.querySelectorAll("script[data-opencv-src]").forEach((el) => el.remove());
     const s = document.createElement("script");
     s.async = false;
@@ -358,7 +348,7 @@ function waitForMat(timeoutMs, onStatus) {
     const timer = setTimeout(() => {
       fail(
         new Error(
-          `אין Mat אחרי ${Math.round(timeoutMs / 1000)}s (cv=${typeof window.cv}, abort=${self.__OPENCV_LAST_ABORT || "none"})`
+          `אין Mat אחרי ${Math.round(timeoutMs / 1000)}s — עבור לצבע רצפה`
         )
       );
     }, timeoutMs);

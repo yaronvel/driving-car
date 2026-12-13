@@ -1,17 +1,17 @@
-import { CarBle } from "./ble.js?v=1.2.3";
-import { ShortTts } from "./tts.js?v=1.2.3";
-import { CameraSource } from "./camera.js?v=1.2.3";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.2.3";
-import { FlowTracker } from "./flowTracker.js?v=1.2.3";
-import { FloorHomography } from "./homography.js?v=1.2.3";
-import { classifyTracks, meanFlow } from "./parallax.js?v=1.2.3";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.2.3";
-import { Navigator, NavState } from "./navigator.js?v=1.2.3";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.2.3";
-import { PerfManager } from "./perf.js?v=1.2.3";
-import { runBenchmark, downloadJson } from "./benchmark.js?v=1.2.3";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.2.3";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.2.3";
+import { CarBle } from "./ble.js?v=1.2.4";
+import { ShortTts } from "./tts.js?v=1.2.4";
+import { CameraSource } from "./camera.js?v=1.2.4";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.2.4";
+import { FlowTracker } from "./flowTracker.js?v=1.2.4";
+import { FloorHomography } from "./homography.js?v=1.2.4";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.2.4";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.2.4";
+import { Navigator, NavState } from "./navigator.js?v=1.2.4";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.2.4";
+import { PerfManager } from "./perf.js?v=1.2.4";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.2.4";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.2.4";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.2.4";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -19,7 +19,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js?v=1.2.3";
+} from "./config.js?v=1.2.4";
 import {
   horizonYRatio,
   floorRoi,
@@ -28,7 +28,7 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js?v=1.2.3";
+} from "./geometry.js?v=1.2.4";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -915,7 +915,7 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.2.3 — בלי CDN קופא; תיקון instantiateWasm");
+log("Obstacle Flow v1.2.4 — תיקון instantiate instance.exports");
 updateHandheldUi();
 setPill(els.cvPill, false, "OpenCV לא נטען");
 if (els.btnLoadCv) els.btnLoadCv.textContent = "טען OpenCV (כבד)";
