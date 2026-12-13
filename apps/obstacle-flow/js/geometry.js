@@ -78,3 +78,6 @@ export function corridorHalfWidthPx(calib, width, atDistCm = 50) {
 export function hasEnoughFloor(calib, minFraction = 0.08) {
   return floorImageFraction(calib) >= minFraction;
 }
+
+/** Suggested pitch (deg) when holding the phone toward the floor. */
+export const HANDHELD_FLOOR_PITCH_DEG = -22;

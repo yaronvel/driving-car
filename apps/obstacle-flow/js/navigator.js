@@ -83,17 +83,25 @@ export class Navigator {
     if (minTtc != null && minTtc < 0.7) {
       return this.emergencyStop(`Near collision TTC=${minTtc.toFixed(1)}`);
     }
-    if (!floorVisible) {
-      this.state = NavState.WAIT_FOR_RELIABLE_VISION;
-      this.reason = "Not enough floor in view — tilt the camera down";
+
+    // Floor init must run even if geometric floor fraction is low (common when
+    // car-mount pitch is still set while pointing a handheld camera at the floor).
+    if (this.state === NavState.INITIALIZING) {
+      if (Hconf >= 0.35 && translating) {
+        this.markFloorReady();
+      } else {
+        this.reason = translating
+          ? `Floor init… Hconf=${(Hconf ?? 0).toFixed(2)} (need ~0.35)`
+          : "Floor init — walk slowly forward so features move";
+      }
       this.lastCmd = "S";
       return { cmd: "S", state: this.state, reason: this.reason };
     }
 
-    if (this.state === NavState.INITIALIZING) {
-      if (Hconf >= 0.4 && translating) {
-        this.markFloorReady();
-      }
+    if (!floorVisible) {
+      this.state = NavState.WAIT_FOR_RELIABLE_VISION;
+      this.reason =
+        "Calib pitch leaves little floor band — set Pitch negative for handheld (e.g. -20)";
       this.lastCmd = "S";
       return { cmd: "S", state: this.state, reason: this.reason };
     }

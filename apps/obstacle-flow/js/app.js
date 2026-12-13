@@ -1,15 +1,15 @@
-import { CarBle } from "./ble.js?v=1.3.4";
-import { ShortTts } from "./tts.js?v=1.3.4";
-import { CameraSource } from "./camera.js?v=1.3.4";
-import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.4";
-import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.4";
-import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.4";
-import { Navigator, NavState } from "./navigator.js?v=1.3.4";
-import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.4";
-import { PerfManager } from "./perf.js?v=1.3.4";
-import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.4";
-import { runSyntheticTests } from "./syntheticTests.js?v=1.3.4";
-import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.4";
+import { CarBle } from "./ble.js?v=1.3.5";
+import { ShortTts } from "./tts.js?v=1.3.5";
+import { CameraSource } from "./camera.js?v=1.3.5";
+import { loadOpenCv, registerOpenCvServiceWorker } from "./opencvLoader.js?v=1.3.5";
+import { classifyTracks, meanFlow } from "./parallax.js?v=1.3.5";
+import { analyzeSectors, suggestDirection } from "./sectors.js?v=1.3.5";
+import { Navigator, NavState } from "./navigator.js?v=1.3.5";
+import { drawDebug, DEFAULT_LAYERS } from "./debugOverlay.js?v=1.3.5";
+import { PerfManager } from "./perf.js?v=1.3.5";
+import { runBenchmark, downloadJson } from "./benchmark.js?v=1.3.5";
+import { runSyntheticTests } from "./syntheticTests.js?v=1.3.5";
+import { estimateFreeSpace, decideNavigation } from "./legacyPerception.js?v=1.3.5";
 import {
   DEFAULT_CALIB,
   DEFAULT_PARAMS,
@@ -17,7 +17,7 @@ import {
   STORAGE_PARAMS,
   loadJson,
   saveJson,
-} from "./config.js?v=1.3.4";
+} from "./config.js?v=1.3.5";
 import {
   horizonYRatio,
   floorRoi,
@@ -26,7 +26,8 @@ import {
   robotCenterColumn,
   corridorHalfWidthPx,
   hasEnoughFloor,
-} from "./geometry.js?v=1.3.4";
+  HANDHELD_FLOOR_PITCH_DEG,
+} from "./geometry.js?v=1.3.5";
 
 const ble = new CarBle();
 const tts = new ShortTts();
@@ -158,6 +159,42 @@ function updateHandheldUi() {
   els.btnHandheld.textContent = on ? "Exit handheld walk" : "Handheld walk mode";
 }
 
+/** Geometric floor band from Pitch — not a live image classifier. */
+function floorVisibleForNav(geoFrac = floorImageFraction(calib)) {
+  // Handheld: never hard-block on car-mount pitch; still warn in the banner.
+  if (params.handheldMode) return true;
+  return geoFrac >= 0.08;
+}
+
+function updateFloorWarn(geoFrac = floorImageFraction(calib)) {
+  const lookingUp = (calib.pitchDeg || 0) > 5;
+  const show =
+    (!params.handheldMode && geoFrac < 0.08) ||
+    (params.handheldMode && lookingUp);
+  els.floorWarn.classList.toggle("show", show);
+  if (params.handheldMode && lookingUp) {
+    els.floorWarn.textContent = `Pitch is ${calib.pitchDeg}° (looking up / car mount). For floor-facing handheld use Pitch ≈ ${HANDHELD_FLOOR_PITCH_DEG}° in Calibration — or tap Init floor to apply it.`;
+  } else if (geoFrac < 0.08) {
+    els.floorWarn.textContent = `Calib floor band only ${(geoFrac * 100).toFixed(0)}% (Pitch ${calib.pitchDeg}°). Tilt camera down or lower Pitch in Calibration.`;
+  } else {
+    els.floorWarn.textContent = "Not enough floor in view — tilt the camera down";
+  }
+}
+
+/** Apply handheld-friendly pitch when still on car-mount defaults. */
+function applyHandheldFloorPitch() {
+  if ((calib.pitchDeg || 0) > 5) {
+    calib.pitchDeg = HANDHELD_FLOOR_PITCH_DEG;
+    syncCalibForm();
+    saveJson(STORAGE_CALIB, calib);
+    log(
+      `Pitch set to ${HANDHELD_FLOOR_PITCH_DEG}° for floor-facing handheld (was looking up)`
+    );
+    return true;
+  }
+  return false;
+}
+
 function readParamsForm() {
   params.algorithm = els.algoSelect.value;
   params.procWidth = Number(document.getElementById("p-w").value) || 320;
@@ -263,9 +300,10 @@ async function processFlowFrame(frame) {
   // procCanvas already is frame.canvas from grab
   const imageData = frame.canvas.getContext("2d").getImageData(0, 0, w, h);
   const roi = floorRoi(calib, w, h);
-  const floorOk = hasEnoughFloor(calib);
-  els.floorWarn.classList.toggle("show", !floorOk);
-  els.calibStats.textContent = `Geometric floor ≈ ${(floorImageFraction(calib) * 100).toFixed(0)}% % of image · horizon y=${roi.horizonY}`;
+  const geoFrac = floorImageFraction(calib);
+  const floorOk = floorVisibleForNav(geoFrac);
+  updateFloorWarn(geoFrac);
+  els.calibStats.textContent = `Calib floor band ≈ ${(geoFrac * 100).toFixed(0)}% of image (from Pitch ${calib.pitchDeg}°) · horizon y=${roi.horizonY}`;
 
   const combined = await tracker.processFrame(
     imageData,
@@ -390,11 +428,14 @@ function processLegacyFrame(frame) {
   const imageData = frame.canvas.getContext("2d").getImageData(0, 0, w, h);
   const metrics = estimateFreeSpace({ imageData, width: w, height: h });
   const decisionNav = decideNavigation(metrics);
-  const floorOk = hasEnoughFloor(calib);
-  els.floorWarn.classList.toggle("show", !floorOk);
+  const geoFrac = floorImageFraction(calib);
+  const floorOk = floorVisibleForNav(geoFrac);
+  updateFloorWarn(geoFrac);
 
   // Legacy path does not need optical-flow floor init.
-  if (!navigator.floorInitDone) navigator.markFloorReady();
+  if (!navigator.floorInitDone || navigator.state === NavState.INITIALIZING) {
+    navigator.markFloorReady();
+  }
 
   const suggestion = {
     cmd: decisionNav.cmd,
@@ -404,7 +445,7 @@ function processLegacyFrame(frame) {
   };
   const decision = navigator.step({
     suggestion,
-    Hconf: floorOk ? 0.5 : 0,
+    Hconf: 0.5,
     translating: true,
     floorVisible: floorOk,
     stale: false,
@@ -647,9 +688,14 @@ async function enableHandheldMode(on) {
     params.motorsEnabled = false;
     params.facingMode = params.facingMode || "environment";
     els.facingMode.value = params.facingMode;
+    readCalibForm();
+    if (applyHandheldFloorPitch()) {
+      speak("pitch for floor");
+    }
   }
   els.handheldMode.checked = params.handheldMode;
   updateHandheldUi();
+  updateFloorWarn();
   saveJson(STORAGE_PARAMS, params);
   speak(params.handheldMode ? "Handheld walk" : "Mode: car");
   log(params.handheldMode ? "handheld walk-debug ON (no BLE/motors)" : "handheld OFF");
@@ -735,16 +781,27 @@ els.btnCam.addEventListener("click", async () => {
 
 els.btnFloor.addEventListener("click", async () => {
   tts.unlock();
+  readCalibForm();
+  if (params.handheldMode) {
+    applyHandheldFloorPitch();
+  }
+  updateFloorWarn();
   navigator.startInit();
   void floorH?.reset?.();
   void tracker?.reset?.();
-  speak(params.handheldMode ? "Walk slowly forward" : "Floor init");
-  log(
-    params.handheldMode
-      ? "floor init — walk slowly forward holding the phone"
-      : "floor init — move car slowly forward"
-  );
+  const tip =
+    params.algorithm === "flow"
+      ? "Floor init ON — walk slowly forward; watch Hconf in the diag panel"
+      : "Floor init ON — floor-color mode is ready (no walk required)";
+  log(tip);
+  speak(params.algorithm === "flow" ? "Walk slowly forward" : "Floor ready");
+  updateDiag({ line: tip });
   if (!loopOn) await startLoop();
+  // Legacy can complete immediately once the loop runs.
+  if (params.algorithm === "legacy") {
+    navigator.markFloorReady();
+    updateDiag({ line: "Floor init complete (legacy)" });
+  }
 });
 
 els.btnLoop.addEventListener("click", async () => {
@@ -956,7 +1013,7 @@ syncCalibForm();
 syncParamsForm();
 camera.setTransform(calib.rotation, calib.mirror);
 tts.setEnabled(els.ttsEnabled.checked);
-log("Obstacle Flow v1.3.4 — OpenCV in Worker — English UI");
+log("Obstacle Flow v1.3.5 — floor init + handheld pitch — OpenCV in Worker — English UI");
 updateHandheldUi();
 setPill(els.cvPill, false, "OpenCV not loaded");
 if (els.btnLoadCv) els.btnLoadCv.textContent = "Load OpenCV (heavy)";
