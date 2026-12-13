@@ -155,8 +155,13 @@ button:disabled {
   cursor: not-allowed;
 }
 
+.actions {
+  flex-wrap: wrap;
+}
+
 button.primary {
   flex: 1;
+  min-width: 8rem;
   background: var(--accent);
   border-color: transparent;
   color: #fff;

@@ -1,6 +1,7 @@
+const CACHE = "0.1.2";
 const OPENCV_JS = new URL("../vendor/opencv.js", import.meta.url).href;
 const OPENCV_WASM = new URL("../vendor/opencv_js.wasm", import.meta.url).href;
-const WORKER_URL = new URL("./wallFlowWorker.js", import.meta.url).href;
+const WORKER_URL = new URL("./wallFlowWorker.js?v=" + CACHE, import.meta.url).href;
 
 const statusEl = document.getElementById("status");
 const fileA = document.getElementById("file-a");
@@ -11,13 +12,14 @@ const hintA = document.getElementById("hint-a");
 const hintB = document.getElementById("hint-b");
 const btnRun = document.getElementById("btn-run");
 const btnClear = document.getElementById("btn-clear");
+const btnSample = document.getElementById("btn-sample");
 const resultEl = document.getElementById("result");
 const flowCanvas = document.getElementById("flow");
 const outEl = document.getElementById("out");
 
-/** @type {{ rgba: Uint8ClampedArray, width: number, height: number } | null} */
+/** @type {{ fileBytes: ArrayBuffer, previewUrl: string, width: number, height: number } | null} */
 let imageA = null;
-/** @type {{ rgba: Uint8ClampedArray, width: number, height: number } | null} */
+/** @type {{ fileBytes: ArrayBuffer, previewUrl: string, width: number, height: number } | null} */
 let imageB = null;
 
 let worker = null;
@@ -35,39 +37,43 @@ function setStatus(text, state) {
 function updateButtons() {
   btnRun.disabled = !(ready && imageA && imageB);
   btnClear.disabled = !(imageA || imageB || !resultEl.hidden);
+  if (btnSample) btnSample.disabled = !ready;
 }
 
-function loadImageFile(file) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const maxSide = 1600;
-      let w = img.naturalWidth;
-      let h = img.naturalHeight;
-      const scale = Math.min(1, maxSide / Math.max(w, h));
-      w = Math.max(1, Math.round(w * scale));
-      h = Math.max(1, Math.round(h * scale));
-      const c = document.createElement("canvas");
-      c.width = w;
-      c.height = h;
-      const ctx = c.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(img, 0, 0, w, h);
-      const { data } = ctx.getImageData(0, 0, w, h);
-      URL.revokeObjectURL(url);
-      resolve({
-        rgba: data,
-        width: w,
-        height: h,
-        previewUrl: c.toDataURL("image/jpeg", 0.85),
-      });
+async function decodeForPreview(fileOrBlob) {
+  const url = URL.createObjectURL(fileOrBlob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error("Could not decode image"));
+      im.src = url;
+    });
+    const c = document.createElement("canvas");
+    const maxSide = 640;
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return {
+      previewUrl: c.toDataURL("image/jpeg", 0.8),
+      width: img.naturalWidth,
+      height: img.naturalHeight,
     };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("Could not decode image"));
-    };
-    img.src = url;
-  });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function loadImageFile(file) {
+  const fileBytes = await file.arrayBuffer();
+  const preview = await decodeForPreview(new Blob([fileBytes], { type: file.type || "image/jpeg" }));
+  return {
+    fileBytes,
+    previewUrl: preview.previewUrl,
+    width: preview.width,
+    height: preview.height,
+  };
 }
 
 async function onPick(which, file) {
@@ -86,7 +92,10 @@ async function onPick(which, file) {
       previewB.hidden = false;
       hintB.hidden = true;
     }
-    setStatus(ready ? "Ready — take both photos, then run." : "Loading OpenCV…", ready ? "ready" : undefined);
+    setStatus(
+      ready ? "Ready — take both photos, then run." : "Loading OpenCV…",
+      ready ? "ready" : undefined
+    );
     updateButtons();
   } catch (e) {
     setStatus(String(e.message || e), "error");
@@ -137,14 +146,9 @@ function bootWorker() {
 function estimate() {
   if (!worker || !imageA || !imageB) return Promise.reject(new Error("Not ready"));
   const id = seq++;
-  const bufferA = imageA.rgba.buffer.slice(
-    imageA.rgba.byteOffset,
-    imageA.rgba.byteOffset + imageA.rgba.byteLength
-  );
-  const bufferB = imageB.rgba.buffer.slice(
-    imageB.rgba.byteOffset,
-    imageB.rgba.byteOffset + imageB.rgba.byteLength
-  );
+  // Copy buffers so we can re-run without re-picking.
+  const fileA = imageA.fileBytes.slice(0);
+  const fileB = imageB.fileBytes.slice(0);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
@@ -160,19 +164,7 @@ function estimate() {
         reject(err);
       },
     });
-    worker.postMessage(
-      {
-        type: "estimate",
-        id,
-        bufferA,
-        widthA: imageA.width,
-        heightA: imageA.height,
-        bufferB,
-        widthB: imageB.width,
-        heightB: imageB.height,
-      },
-      [bufferA, bufferB]
-    );
+    worker.postMessage({ type: "estimate", id, fileA, fileB }, [fileA, fileB]);
   });
 }
 
@@ -186,6 +178,19 @@ function showResult(msg) {
   ctx.putImageData(new ImageData(pixels, w, h), 0, 0);
   outEl.textContent = msg.text || "(no text)";
   resultEl.hidden = false;
+}
+
+async function loadSamplePair() {
+  setStatus("Loading sample 3.jpg / 4.jpg…");
+  const [ra, rb] = await Promise.all([
+    fetch(new URL("../samples/3.jpg", import.meta.url).href),
+    fetch(new URL("../samples/4.jpg", import.meta.url).href),
+  ]);
+  if (!ra.ok || !rb.ok) throw new Error("Could not fetch sample images");
+  const ba = await ra.blob();
+  const bb = await rb.blob();
+  await onPick("A", new File([ba], "3.jpg", { type: "image/jpeg" }));
+  await onPick("B", new File([bb], "4.jpg", { type: "image/jpeg" }));
 }
 
 fileA.addEventListener("change", () => onPick("A", fileA.files?.[0]));
@@ -220,9 +225,31 @@ btnClear.addEventListener("click", () => {
   outEl.textContent = "";
   flowCanvas.width = 0;
   flowCanvas.height = 0;
-  setStatus(ready ? "Ready — take both photos, then run." : "Loading OpenCV…", ready ? "ready" : undefined);
+  setStatus(
+    ready ? "Ready — take both photos, then run." : "Loading OpenCV…",
+    ready ? "ready" : undefined
+  );
   updateButtons();
 });
+
+if (btnSample) {
+  btnSample.addEventListener("click", async () => {
+    btnSample.disabled = true;
+    try {
+      await loadSamplePair();
+      if (ready && imageA && imageB) {
+        setStatus("Running sample 3.jpg → 4.jpg…");
+        const msg = await estimate();
+        showResult(msg);
+        setStatus("Done (sample 3.jpg / 4.jpg).", "ready");
+      }
+    } catch (e) {
+      setStatus(String(e.message || e), "error");
+    } finally {
+      updateButtons();
+    }
+  });
+}
 
 bootWorker();
 updateButtons();

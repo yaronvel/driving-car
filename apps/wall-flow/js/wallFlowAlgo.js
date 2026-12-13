@@ -25,9 +25,8 @@
     cv.resize(a, x, new cv.Size(smallW, smallH), 0, 0, cv.INTER_AREA);
     cv.resize(b, y, new cv.Size(smallW, smallH), 0, 0, cv.INTER_AREA);
     const corners = new cv.Mat();
-    const mask = new cv.Mat();
-    cv.goodFeaturesToTrack(x, corners, 80, 0.002, 18, mask, 5, false, 0.04);
-    mask.delete();
+    // Match Python: goodFeaturesToTrack(..., blockSize=5) with no mask.
+    cv.goodFeaturesToTrack(x, corners, 80, 0.002, 18, new cv.Mat(), 5);
     const pairs = [];
     for (let i = 0; i < corners.rows; i++) {
       const u = Math.round(corners.data32F[i * 2]);
@@ -88,9 +87,7 @@
       n0 = ws.n0;
     } else {
       p = new cv.Mat();
-      const mask = new cv.Mat();
-      cv.goodFeaturesToTrack(a, p, 300, 0.01, 10, mask, 5, false, 0.04);
-      mask.delete();
+      cv.goodFeaturesToTrack(a, p, 300, 0.01, 10, new cv.Mat(), 5);
       n0 = p.rows;
       if (n0 < 6) {
         p.delete();
@@ -212,10 +209,21 @@
 
   function fit(cv, a, b) {
     const modes = [false, true];
+    const dbg = [];
     for (let mi = 0; mi < modes.length; mi++) {
       const wide = modes[mi];
-      const pair = track(cv, a, b, wide);
-      if (!pair) continue;
+      let pair = null;
+      try {
+        pair = track(cv, a, b, wide);
+      } catch (e) {
+        dbg.push((wide ? "wide" : "lk") + ":track-throw:" + (e && e.message ? e.message : e));
+        continue;
+      }
+      if (!pair) {
+        dbg.push((wide ? "wide" : "lk") + ":track-null");
+        continue;
+      }
+      dbg.push((wide ? "wide" : "lk") + ":track-n=" + pair.n);
       const x = pair.x;
       const y = pair.y;
       const n = pair.n;
@@ -253,7 +261,19 @@
                   cx * Hh.doubleAt(2, 0) + cy * Hh.doubleAt(2, 1) + Hh.doubleAt(2, 2)
                 );
               }
-              if (cov > 0.12 && denMin > 0.25 && det3(Hh) > 0) {
+              const det = det3(Hh);
+              dbg.push(
+                (wide ? "wide" : "lk") +
+                  ":H inliers=" +
+                  inliers +
+                  " cov=" +
+                  cov.toFixed(3) +
+                  " denMin=" +
+                  denMin.toFixed(3) +
+                  " det=" +
+                  det.toFixed(3)
+              );
+              if (cov > 0.12 && denMin > 0.25 && det > 0) {
                 x.delete();
                 y.delete();
                 hm.delete();
@@ -261,12 +281,18 @@
               }
               xm.delete();
               ym.delete();
+            } else {
+              dbg.push((wide ? "wide" : "lk") + ":H nin<6");
             }
+          } else {
+            dbg.push((wide ? "wide" : "lk") + ":H few-inliers=" + inliers + "/" + n);
           }
           Hh.delete();
+        } else {
+          dbg.push((wide ? "wide" : "lk") + ":H empty");
         }
       } catch (e) {
-        // continue
+        dbg.push((wide ? "wide" : "lk") + ":H-throw:" + (e && e.message ? e.message : e));
       }
       hm.delete();
 
@@ -312,7 +338,17 @@
               minY = Math.min(minY, xp[i][1]);
               maxY = Math.max(maxY, xp[i][1]);
             }
-            if (Math.hypot(maxX - minX, maxY - minY) >= 0.25 * Math.max(a.rows, a.cols)) {
+            const spread = Math.hypot(maxX - minX, maxY - minY);
+            dbg.push(
+              (wide ? "wide" : "lk") +
+                ":affine nin=" +
+                nin +
+                " spread=" +
+                spread.toFixed(1) +
+                " need=" +
+                (0.25 * Math.max(a.rows, a.cols)).toFixed(1)
+            );
+            if (spread >= 0.25 * Math.max(a.rows, a.cols)) {
               const xm = cv.matFromArray(nin, 1, cv.CV_32FC2, xi);
               const ym = cv.matFromArray(nin, 1, cv.CV_32FC2, yi);
               x.delete();
@@ -322,6 +358,14 @@
               return { wide: wide, x: xm, y: ym, H: null, pointsX: xp, pointsY: yp };
             }
           }
+        } else {
+          dbg.push(
+            (wide ? "wide" : "lk") +
+              ":affine fail M=" +
+              !!(M && !M.empty()) +
+              " inliers=" +
+              (M && !M.empty() ? cv.countNonZero(mask) : 0)
+          );
         }
         mask.delete();
         if (M) M.delete();
@@ -359,7 +403,7 @@
       x.delete();
       y.delete();
     }
-    throw new Error("Unknown: too few consistent, well-spaced matches.");
+    throw new Error("Unknown: too few consistent, well-spaced matches. [" + dbg.join(" | ") + "]");
   }
 
   /** RANSAC similarity (scale+rot+translate) when OpenCV affine helpers are missing. */

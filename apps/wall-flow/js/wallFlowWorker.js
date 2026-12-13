@@ -1,5 +1,7 @@
-/* Classic worker: load OpenCV, run wall_flow_v3 estimate on two gray frames. */
+/* Classic worker: load OpenCV, run wall_flow_v3 estimate on two frames. */
 /* global importScripts, cv, wallFlowEstimate */
+
+const ALGO_URL = new URL("./wallFlowAlgo.js?v=0.1.2", self.location.href).href;
 
 function postStatus(text) {
   self.postMessage({ type: "status", text: text });
@@ -21,7 +23,6 @@ function patchCv(c) {
   if (c.TERM_CRITERIA_ITER == null) c.TERM_CRITERIA_ITER = 1;
   if (c.TERM_CRITERIA_EPS == null) c.TERM_CRITERIA_EPS = 2;
   if (c.COLOR_RGBA2GRAY == null) c.COLOR_RGBA2GRAY = 11;
-  if (c.COLOR_GRAY2RGBA == null) c.COLOR_GRAY2RGBA = 11;
   if (c.COLOR_BGR2RGBA == null) c.COLOR_BGR2RGBA = 2;
   if (c.COLOR_GRAY2BGR == null) c.COLOR_GRAY2BGR = 8;
   try {
@@ -66,7 +67,7 @@ async function boot(opencvJsUrl, wasmUrl) {
 
   postStatus("Loading opencv.js…");
   importScripts(opencvJsUrl);
-  importScripts(new URL("./wallFlowAlgo.js", self.location.href).href);
+  importScripts(ALGO_URL);
 
   const t0 = Date.now();
   while (!isCvReady(self.cv)) {
@@ -80,6 +81,25 @@ async function boot(opencvJsUrl, wasmUrl) {
   self.cv = patchCv(self.cv);
   postStatus("OpenCV ready");
   self.postMessage({ type: "ready" });
+}
+
+/** Decode image file bytes via createImageBitmap (this opencv.js build has no imdecode). */
+async function grayFromFileBytes(cv, buffer) {
+  const blob = new Blob([buffer]);
+  const bitmap = await createImageBitmap(blob);
+  const w = bitmap.width;
+  const h = bitmap.height;
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const mat = new cv.Mat(h, w, cv.CV_8UC4);
+  mat.data.set(rgba);
+  const gray = new cv.Mat();
+  cv.cvtColor(mat, gray, cv.COLOR_RGBA2GRAY);
+  mat.delete();
+  return gray;
 }
 
 function grayFromRgba(cv, buffer, width, height) {
@@ -101,19 +121,32 @@ self.onmessage = async function (ev) {
     if (msg.type === "estimate") {
       postStatus("Running wall_flow…");
       const cv = self.cv;
-      const a = grayFromRgba(cv, msg.bufferA, msg.widthA, msg.heightA);
-      const b = grayFromRgba(cv, msg.bufferB, msg.widthB, msg.heightB);
-      // Match shapes if needed (same as requiring equal orientation/size)
-      let ga = a;
-      let gb = b;
-      if (a.rows !== b.rows || a.cols !== b.cols) {
-        gb = new cv.Mat();
-        cv.resize(b, gb, new cv.Size(a.cols, a.rows), 0, 0, cv.INTER_AREA);
-        b.delete();
+      let a;
+      let b;
+      if (msg.fileA && msg.fileB) {
+        a = await grayFromFileBytes(cv, msg.fileA);
+        b = await grayFromFileBytes(cv, msg.fileB);
+      } else {
+        a = grayFromRgba(cv, msg.bufferA, msg.widthA, msg.heightA);
+        b = grayFromRgba(cv, msg.bufferB, msg.widthB, msg.heightB);
       }
-      const result = self.wallFlowEstimate(cv, ga, gb);
-      ga.delete();
-      gb.delete();
+      if (a.rows !== b.rows || a.cols !== b.cols) {
+        const msgDim =
+          "Use photos with the same dimensions and orientation. Got " +
+          a.cols +
+          "x" +
+          a.rows +
+          " vs " +
+          b.cols +
+          "x" +
+          b.rows;
+        a.delete();
+        b.delete();
+        throw new Error(msgDim);
+      }
+      const result = self.wallFlowEstimate(cv, a, b);
+      a.delete();
+      b.delete();
       const plot = result.plotRgba;
       self.postMessage(
         {
