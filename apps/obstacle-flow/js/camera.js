@@ -1,5 +1,6 @@
 /**
  * Camera capture with pixel-level rotation/mirror (not CSS-only).
+ * Optimized for fast open on iPhone / Bluefy.
  */
 
 export class CameraSource {
@@ -12,10 +13,9 @@ export class CameraSource {
     this.rotation = 90;
     this.mirror = false;
     this.facingMode = "environment";
+    this._deviceIdCache = { user: null, environment: null };
     this._work = document.createElement("canvas");
     this._workCtx = this._work.getContext("2d", { willReadFrequently: true });
-    this._out = document.createElement("canvas");
-    this._outCtx = this._out.getContext("2d", { willReadFrequently: true });
     this.frameId = 0;
     this.lastFrameAt = 0;
   }
@@ -30,7 +30,7 @@ export class CameraSource {
   }
 
   /**
-   * Start or switch camera. Always restarts the stream when `facingMode` changes.
+   * Start or switch camera. Fast path: single ideal getUserMedia at modest resolution.
    */
   async start(facingMode, { forceRestart = false } = {}) {
     const next = facingMode || this.facingMode || "environment";
@@ -44,23 +44,30 @@ export class CameraSource {
     this.facingMode = next;
     this.stop();
 
-    // iOS/Bluefy: try exact facing first, then ideal, then deviceId enumeration.
-    const attempts = [
-      { facingMode: { exact: next } },
-      { facingMode: { ideal: next } },
-      await this._constraintsFromDevices(next),
-    ].filter(Boolean);
+    const t0 = performance.now();
+    // Modest capture size — we process at ≤320×240 anyway. Big 720p opens are slow on iPhone.
+    const base = {
+      width: { ideal: 640 },
+      height: { ideal: 480 },
+      frameRate: { ideal: 30, max: 30 },
+    };
+
+    const attempts = [];
+    // 1) Cached deviceId (fast after first successful switch)
+    if (this._deviceIdCache[next]) {
+      attempts.push({ deviceId: { exact: this._deviceIdCache[next] }, ...base });
+    }
+    // 2) ideal facing — usually works first try on iOS (exact often fails and wastes ~1–2s)
+    attempts.push({ facingMode: { ideal: next }, ...base });
+    // 3) bare facingMode string
+    attempts.push({ facingMode: next, ...base });
 
     let lastErr = null;
     for (const video of attempts) {
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
-          video: {
-            ...video,
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
+          video,
         });
         lastErr = null;
         break;
@@ -68,12 +75,70 @@ export class CameraSource {
         lastErr = err;
       }
     }
+
+    // 4) Only if needed: enumerate devices (slow / permission-sensitive)
+    if (!this.stream) {
+      const fromEnum = await this._constraintsFromDevices(next);
+      if (fromEnum) {
+        try {
+          this.stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { ...fromEnum, ...base },
+          });
+          lastErr = null;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+    }
+
     if (!this.stream) {
       throw lastErr || new Error("לא ניתן לפתוח מצלמה");
     }
 
+    // Remember deviceId for next switch
+    try {
+      const id = this.stream.getVideoTracks()[0]?.getSettings?.()?.deviceId;
+      if (id) this._deviceIdCache[next] = id;
+    } catch {
+      // ignore
+    }
+
     this.video.srcObject = this.stream;
-    await this.video.play();
+    await this._waitForVideo();
+    console.debug(
+      `[camera] open ${next} in ${(performance.now() - t0).toFixed(0)}ms`
+    );
+  }
+
+  async _waitForVideo() {
+    if (this.video.readyState >= 2 && this.video.videoWidth) {
+      try {
+        await this.video.play();
+      } catch {
+        // ignore autoplay quirks if already playing
+      }
+      return;
+    }
+    await new Promise((resolve, reject) => {
+      const ok = () => {
+        cleanup();
+        resolve();
+      };
+      const fail = () => {
+        cleanup();
+        reject(new Error("פסק זמן בפתיחת מצלמה"));
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.video.removeEventListener("loadeddata", ok);
+        this.video.removeEventListener("error", fail);
+      };
+      const timer = setTimeout(fail, 4000);
+      this.video.addEventListener("loadeddata", ok, { once: true });
+      this.video.addEventListener("error", fail, { once: true });
+      this.video.play().catch(() => {});
+    });
   }
 
   async _constraintsFromDevices(facing) {
@@ -100,11 +165,9 @@ export class CameraSource {
           label.includes("קדמ")
         );
       });
-      // Heuristic: on many phones back cam is last / non-first.
-      const picked =
-        match ||
-        (wantBack ? cams[cams.length - 1] : cams[0]);
+      const picked = match || (wantBack ? cams[cams.length - 1] : cams[0]);
       if (!picked?.deviceId) return null;
+      this._deviceIdCache[facing] = picked.deviceId;
       return { deviceId: { exact: picked.deviceId } };
     } catch {
       return null;
@@ -122,10 +185,6 @@ export class CameraSource {
     this.mirror = Boolean(mirror);
   }
 
-  /**
-   * Draw current video into outCanvas with rotation+mirror applied to pixels.
-   * Returns { width, height, at, frameId } of the normalized landscape frame.
-   */
   grabNormalized(outCanvas, maxW, maxH) {
     const vw = this.video.videoWidth;
     const vh = this.video.videoHeight;
